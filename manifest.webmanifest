@@ -1,0 +1,18 @@
+{
+  "name": "Finanzas Personales 50/30/20 & Fondos",
+  "short_name": "Finanzas",
+  "description": "Control privado 50/30/20 (ahorro e inversión separados), seguimiento de fondos y gráficas de gastos 100% local.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#2563eb",
+  "lang": "es-ES",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
