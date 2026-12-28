@@ -1,6 +1,6 @@
-// Module B: Seguimiento de Inversiones
-// Includes Inline Quick-Update Panel to feed curves daily (with 2D Arrow-Key Grid Navigation),
-// Total Return % & Annualized Return % (XIRR / TIR & TWR), Excel Import Wizard & Annual History (L:O)
+// Module B: Seguimiento de Inversiones — Diseño Limpio Estilo BBVA
+// Includes: Clean Toggleable Daily NAV Updater (2D Arrow-Key Grid), Buy-Only DCA Rebalance Calculator (4.1),
+// Average Buy Price & Drawdown from Peak (4.2), Total & Annualized Return (XIRR/TIR & TWR), and Excel Importer.
 
 import { h, useState, useMemo, useEffect, useRef } from '../lib/ui.js';
 import {
@@ -19,6 +19,8 @@ import {
 import {
   buildInvestmentTimeline,
   buildPrefilledSnapshotDraft,
+  getInitialTargetWeightsMap,
+  computeRebalancePlan,
 } from '../domain/investmentEngine.js';
 import {
   analyzeFondosExcel,
@@ -57,7 +59,8 @@ export function InvestmentsView({
   const [rangeFilter, setRangeFilter] = useState('ALL'); // 'ALL' | '3M' | '1M' | 'YTD'
   const [portfolioChartMode, setPortfolioChartMode] = useState('eur'); // 'eur' | 'pct'
   const [selectedFundChart, setSelectedFundChart] = useState('ALL');
-  const [quickPanelOpen, setQuickPanelOpen] = useState(true);
+  const [activeTool, setActiveTool] = useState(null); // null | 'update' | 'rebalance'
+  const [prefilledBuys, setPrefilledBuys] = useState(null);
 
   const [snapshotModalState, setSnapshotModalState] = useState(null);
   const [showExcelModal, setShowExcelModal] = useState(false);
@@ -66,7 +69,7 @@ export function InvestmentsView({
   // Fund manager quick add
   const [newFundName, setNewFundName] = useState('');
   const [newFundIsin, setNewFundIsin] = useState('');
-  const [newFundColor, setNewFundColor] = useState('#3b82f6');
+  const [newFundColor, setNewFundColor] = useState('#1464a5');
 
   const invData = useMemo(
     () => buildInvestmentTimeline(funds, snapshots, snapshotItems, annualSummaries),
@@ -76,7 +79,7 @@ export function InvestmentsView({
   useEffect(() => {
     if (pendingBudgetSync && pendingBudgetSync.autoOpenModal) {
       setSubTab('overview');
-      setQuickPanelOpen(true);
+      setActiveTool('update');
     }
   }, [pendingBudgetSync]);
 
@@ -107,75 +110,96 @@ export function InvestmentsView({
     });
     setNewFundName('');
     setNewFundIsin('');
-    showToast('Fondo añadido y autoguardado.', 'good');
+    showToast('Fondo añadido.', 'good');
+  };
+
+  const handleApplyRebalanceToUpdater = (buyMap) => {
+    setPrefilledBuys({ map: buyMap, ts: Date.now() });
+    setSubTab('overview');
+    setActiveTool('update');
+    showToast('Aportación repartida en el actualizador de valores.', 'good');
   };
 
   return h(
     'div',
     null,
-    // Header & Actions
+    // Clean BBVA Header & Action Buttons
     h(
       'div',
       { className: 'page-header' },
       h(
         'div',
         null,
-        h('h1', { className: 'page-title' }, 'Seguimiento de Cartera de Inversiones'),
+        h('h1', { className: 'page-title' }, 'Cartera de Inversiones'),
         h(
           'p',
           { className: 'page-subtitle' },
           latest
-            ? `Última foto: ${formatDateES(latest.date)} · ${invData.timeline.length} puntos en las curvas · Autoguardado activo`
-            : 'Importa tu histórico FONDOS DE INVERSIÓN.xlsx o registra valores abajo.'
+            ? `Última foto ${formatDateES(latest.date)} · ${invData.timeline.length} registros`
+            : 'Importa tu Excel histórico o añade tus fondos para empezar.'
         )
       ),
       h(
         'div',
         { className: 'toolbar-group' },
-        h(
-          'button',
-          { type: 'button', className: 'btn', onClick: () => setShowExcelModal(true) },
-          '📥 Importar Excel'
-        ),
         funds.length > 0
           ? h(
               'button',
               {
                 type: 'button',
-                className: `btn ${quickPanelOpen ? '' : 'btn-primary'}`,
+                className: `btn ${activeTool === 'update' ? '' : 'btn-primary'}`,
                 onClick: () => {
                   setSubTab('overview');
-                  setQuickPanelOpen(!quickPanelOpen);
+                  setActiveTool(activeTool === 'update' ? null : 'update');
                 },
               },
-              quickPanelOpen ? '▲ Ocultar panel rápido' : '⚡ Actualizar valores de hoy'
+              activeTool === 'update' ? '▲ Cerrar actualizador' : '⚡ Actualizar valores'
             )
-          : null
+          : null,
+        funds.length > 0
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: `btn ${activeTool === 'rebalance' ? 'btn-primary' : ''}`,
+                onClick: () => {
+                  setSubTab('overview');
+                  setActiveTool(activeTool === 'rebalance' ? null : 'rebalance');
+                },
+              },
+              '⚖ Rebalancear'
+            )
+          : null,
+        h(
+          'button',
+          { type: 'button', className: 'btn', onClick: () => setShowExcelModal(true) },
+          '📥 Excel'
+        )
       )
     ),
 
     // Sub-navigation Tabs
     h(
       'div',
-      { style: { marginBottom: '18px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', alignItems: 'center' } },
+      { style: { marginBottom: '16px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', alignItems: 'center' } },
       h(
         'div',
         { className: 'segmented' },
-        h('button', { type: 'button', className: subTab === 'overview' ? 'active' : '', onClick: () => setSubTab('overview') }, 'Resumen, Valores y Curvas'),
+        h('button', { type: 'button', className: subTab === 'overview' ? 'active' : '', onClick: () => setSubTab('overview') }, 'Resumen'),
         h(
           'button',
           { type: 'button', className: subTab === 'history' ? 'active' : '', onClick: () => setSubTab('history') },
-          `Historial de Fotos (${invData.timeline.length})`
+          `Historial (${invData.timeline.length})`
         ),
         h(
           'button',
           { type: 'button', className: subTab === 'annual' ? 'active' : '', onClick: () => setSubTab('annual') },
-          `Histórico Anual 2024–2026 (${annualSummaries.length})`
+          `Anual (${annualSummaries.length})`
         ),
         h(
           'button',
           { type: 'button', className: subTab === 'funds' ? 'active' : '', onClick: () => setSubTab('funds') },
-          `Fondos / Activos (${funds.length})`
+          `Fondos (${funds.length})`
         )
       ),
       subTab === 'overview' && invData.timeline.length > 0
@@ -190,32 +214,32 @@ export function InvestmentsView({
         : null
     ),
 
-    // Empty onboarding if no funds yet
+    // Empty onboarding
     invData.timeline.length === 0 && funds.length === 0 && subTab === 'overview'
       ? h(
           'div',
-          { className: 'card', style: { textAlign: 'center', padding: '42px 24px' } },
-          h('h2', { style: { margin: '0 0 8px', fontSize: '19px' } }, 'Tu cartera aún no tiene fondos configurados'),
+          { className: 'card', style: { textAlign: 'center', padding: '40px 24px' } },
+          h('h2', { style: { margin: '0 0 8px', fontSize: '18px' } }, 'Sin fondos configurados'),
           h(
             'p',
-            { style: { color: 'var(--text-secondary)', maxWidth: '560px', margin: '0 auto 20px' } },
-            'Importa tu archivo FONDOS DE INVERSIÓN.xlsx o añade tus fondos en la pestaña Fondos / Activos.'
+            { style: { color: 'var(--text-secondary)', maxWidth: '520px', margin: '0 auto 18px' } },
+            'Importa FONDOS DE INVERSIÓN.xlsx o añade tus fondos manualmente.'
           ),
           h(
             'div',
             { style: { display: 'inline-flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' } },
-            h('button', { type: 'button', className: 'btn btn-primary', onClick: () => setShowExcelModal(true) }, '📥 Importar FONDOS DE INVERSIÓN.xlsx'),
-            h('button', { type: 'button', className: 'btn', onClick: () => setSubTab('funds') }, '+ Añadir fondos manualmente')
+            h('button', { type: 'button', className: 'btn btn-primary', onClick: () => setShowExcelModal(true) }, '📥 Importar Excel'),
+            h('button', { type: 'button', className: 'btn', onClick: () => setSubTab('funds') }, '+ Añadir fondos')
           )
         )
       : null,
 
-    // TAB 1: OVERVIEW, INLINE QUICK UPDATE & CURVES
+    // TAB 1: OVERVIEW, TOOLS & CURVES
     subTab === 'overview' && funds.length > 0
       ? h(
           'div',
           null,
-          // KPI Strip with % Ganancia Total AND % Rentabilidad Anualizada
+          // Clean 4-Card KPI Strip (Symmetric 2x2 on iPhone)
           latest
             ? h(
                 'div',
@@ -223,14 +247,21 @@ export function InvestmentsView({
                 h(
                   'div',
                   { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Valor Actual de Cartera'),
+                  h('div', { className: 'kpi-label' }, 'Valor de Cartera'),
                   h('div', { className: 'kpi-value num' }, formatEUR(latest.total)),
-                  h('div', { className: 'kpi-meta num' }, `Aportado: ${formatEUR(latest.aportado)} · Foto ${formatDateES(latest.date)}`)
+                  h(
+                    'div',
+                    { className: 'kpi-meta num' },
+                    `Aportado ${formatEUR(latest.aportado)}`,
+                    latest.drawdownPct < -0.05
+                      ? h('span', { className: 'badge badge-danger' }, `${formatSignedPct(latest.drawdownPct)} s/ máx`)
+                      : h('span', { className: 'badge badge-good' }, 'En máximos')
+                  )
                 ),
                 h(
                   'div',
                   { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, '% Ganancia Total Acumulada'),
+                  h('div', { className: 'kpi-label' }, 'Ganancia Total'),
                   h(
                     'div',
                     { className: `kpi-value num ${latest.rentabilidadPct >= 0 ? 'text-good' : 'text-danger'}` },
@@ -242,37 +273,34 @@ export function InvestmentsView({
                     h(
                       'span',
                       { className: `badge ${latest.ganancia >= 0 ? 'badge-good' : 'badge-danger'}` },
-                      `${formatSignedEUR(latest.ganancia)} netos`
-                    ),
-                    ' sobre capital aportado'
+                      formatSignedEUR(latest.ganancia)
+                    )
                   )
                 ),
                 h(
                   'div',
                   { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Rentabilidad Anualizada (TAE)'),
+                  h('div', { className: 'kpi-label' }, 'Rentabilidad TAE'),
                   h(
                     'div',
                     {
                       className: `kpi-value num ${(ann.xirrPct ?? 0) >= 0 ? 'text-good' : 'text-danger'}`,
                     },
-                    ann.xirrPct !== null ? `${formatSignedPct(ann.xirrPct)} / año` : '—'
+                    ann.xirrPct !== null ? `${formatSignedPct(ann.xirrPct)}` : '—'
                   ),
                   h(
                     'div',
                     { className: 'kpi-meta num' },
-                    ann.hasMultiYearHistory
-                      ? `TIR ponderada desde ${ann.inceptionYear}`
-                      : 'TIR anualizada s/ flujos',
+                    ann.hasMultiYearHistory ? `Anualizada desde ${ann.inceptionYear}` : 'TIR anualizada',
                     ann.twrAnnualizedPct !== null
-                      ? h('span', { className: 'badge badge-neutral' }, `TWR curvas: ${formatSignedPct(ann.twrAnnualizedPct)}`)
+                      ? h('span', { className: 'badge badge-neutral' }, `TWR ${formatSignedPct(ann.twrAnnualizedPct)}`)
                       : null
                   )
                 ),
                 h(
                   'div',
                   { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Variación Última Foto'),
+                  h('div', { className: 'kpi-label' }, 'Última Variación'),
                   h(
                     'div',
                     {
@@ -284,54 +312,60 @@ export function InvestmentsView({
                     ? h(
                         'div',
                         { className: 'kpi-meta num' },
-                        `Mercado: ${formatSignedPct(latest.efectoMercadoPct)}`,
+                        `Mercado ${formatSignedPct(latest.efectoMercadoPct)}`,
                         Math.abs(latest.nuevaAportacionEUR) > 0.005
-                          ? h('span', { className: 'badge badge-accent' }, `Aportado: ${formatSignedEUR(latest.nuevaAportacionEUR)}`)
-                          : ' · Sin compra nueva'
+                          ? h('span', { className: 'badge badge-accent' }, `Ap. ${formatSignedEUR(latest.nuevaAportacionEUR)}`)
+                          : null
                       )
-                    : h('div', { className: 'kpi-meta' }, 'Primer punto de la serie')
+                    : h('div', { className: 'kpi-meta' }, 'Foto inicial')
                 )
               )
             : null,
 
-          // INLINE QUICK-UPDATE PANEL TO ADD NEW FUND VALUES & EXTEND CURVES IMMEDIATELY
-          quickPanelOpen
+          // Tool 1: Inline Daily NAV Updater
+          activeTool === 'update' || !latest
             ? h(InlineQuickCurveUpdater, {
                 funds,
                 timeline: invData.timeline,
                 pendingBudgetSync,
+                prefilledBuys,
+                onClearPrefilledBuys: () => setPrefilledBuys(null),
                 onClearBudgetSync,
                 onSuggestBudgetAllocation,
+                onClose: latest ? () => setActiveTool(null) : null,
                 showToast,
               })
             : null,
 
-          // Charts Grid: Total vs Aportado (or % Gain Curve) + Current Donut Distribution
+          // Tool 2: 4.1 Buy-Only DCA Rebalance Calculator
+          activeTool === 'rebalance' && latest
+            ? h(RebalanceCalculatorPanel, {
+                funds,
+                latestSnapshot: latest,
+                defaultAmount: pendingBudgetSync ? pendingBudgetSync.amount : 150,
+                onApplyToUpdater: handleApplyRebalanceToUpdater,
+                onClose: () => setActiveTool(null),
+                showToast,
+              })
+            : null,
+
+          // Charts Grid: Total vs Aportado + Current Donut Distribution
           latest
             ? h(
                 'div',
-                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '18px', marginBottom: '18px' } },
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', marginBottom: '16px' } },
                 h(
                   'div',
-                  { className: 'card', style: { gridColumn: 'span 1' } },
+                  { className: 'card' },
                   h(
                     'div',
                     { className: 'card-header' },
                     h(
-                      'div',
-                      null,
-                      h(
-                        'h3',
-                        { className: 'card-title' },
-                        portfolioChartMode === 'pct'
-                          ? 'Curva de % Ganancia Total Acumulada'
-                          : 'Evolución Valor Total vs Capital Aportado'
-                      ),
-                      h(
-                        'p',
-                        { className: 'card-subtitle' },
-                        'Se actualiza al instante cada vez que introduces los nuevos valores arriba.'
-                      )
+                      'h3',
+                      { className: 'card-title' },
+                      portfolioChartMode === 'pct'
+                        ? 'Curva de % Ganancia Acumulada'
+                        : 'Valor Total vs Capital Aportado'
                     ),
                     h(
                       'div',
@@ -343,7 +377,7 @@ export function InvestmentsView({
                           className: portfolioChartMode === 'eur' ? 'active' : '',
                           onClick: () => setPortfolioChartMode('eur'),
                         },
-                        '€ Importes'
+                        '€'
                       ),
                       h(
                         'button',
@@ -352,7 +386,7 @@ export function InvestmentsView({
                           className: portfolioChartMode === 'pct' ? 'active' : '',
                           onClick: () => setPortfolioChartMode('pct'),
                         },
-                        '% Ganancia'
+                        '%'
                       )
                     )
                   ),
@@ -364,41 +398,31 @@ export function InvestmentsView({
                   h(
                     'div',
                     { className: 'card-header' },
-                    h(
-                      'div',
-                      null,
-                      h('h3', { className: 'card-title' }, 'Distribución Actual de la Cartera'),
-                      h('p', { className: 'card-subtitle' }, 'Peso porcentual de cada fondo sobre el valor total actual.')
-                    )
+                    h('h3', { className: 'card-title' }, 'Distribución de Cartera')
                   ),
                   h(PortfolioDonutChart, { latestSnapshot: latest })
                 )
               )
             : null,
 
-          // Individual Fund Evolution Chart (Subidas y Bajadas)
+          // Individual Fund Evolution Chart (Subidas, Bajadas, Entradas ◆, Precio Medio & Drawdown)
           latest
             ? h(
                 'div',
-                { className: 'card', style: { marginBottom: '18px' } },
+                { className: 'card', style: { marginBottom: '16px' } },
                 h(
                   'div',
                   { className: 'card-header' },
-                  h(
-                    'div',
-                    null,
-                    h('h3', { className: 'card-title' }, 'Curvas Individuales por Fondo (Subidas y Bajadas)'),
-                    h('p', { className: 'card-subtitle' }, 'Compara la rentabilidad de tus fondos o selecciona uno para ver la curva de su NAV y sus barras de subida/bajada.')
-                  ),
+                  h('h3', { className: 'card-title' }, 'Curvas por Fondo y Puntos de Entrada'),
                   h(
                     'select',
                     {
                       className: 'select',
-                      style: { width: 'auto', maxWidth: '320px', padding: '6px 10px' },
+                      style: { width: '100%', maxWidth: '300px', padding: '6px 10px' },
                       value: selectedFundChart,
                       onChange: (e) => setSelectedFundChart(e.target.value),
                     },
-                    h('option', { value: 'ALL' }, 'Comparar todos (% Ganancia s/ aportado)'),
+                    h('option', { value: 'ALL' }, 'Comparar todos (% Ganancia)'),
                     funds.map((f) => h('option', { key: f.id, value: f.id }, `Detalle: ${f.name}`))
                   )
                 ),
@@ -410,7 +434,7 @@ export function InvestmentsView({
               )
             : null,
 
-          // Current Positions Table with % Ganancia Total & % Anualizado per Fund
+          // 4.2 Positions Table with Precio Medio & Drawdown from Peak
           latest
             ? h(
                 'div',
@@ -418,34 +442,29 @@ export function InvestmentsView({
                 h(
                   'div',
                   { className: 'card-header' },
-                  h(
-                    'div',
-                    null,
-                    h('h3', { className: 'card-title' }, `Detalle de Posiciones y Rentabilidad (${formatDateES(latest.date)})`),
-                    h('p', { className: 'card-subtitle' }, 'Incluye ganancia total (en € y %) y rentabilidad anualizada (TIR) individual por fondo.')
-                  )
+                  h('h3', { className: 'card-title' }, `Posiciones Actuales · ${formatDateES(latest.date)}`)
                 ),
                 h(
                   'div',
                   { className: 'table-wrap' },
                   h(
                     'table',
-                    { className: 'data-table' },
+                    { className: 'data-table mobile-cards' },
                     h(
                       'thead',
                       null,
                       h(
                         'tr',
                         null,
-                        h('th', null, 'Fondo / ISIN'),
+                        h('th', null, 'Fondo'),
                         h('th', { className: 'text-right' }, 'Valor Liq.'),
-                        h('th', { className: 'text-right' }, 'Particip.'),
+                        h('th', { className: 'text-right' }, 'Precio Medio'),
+                        h('th', { className: 'text-right' }, 'Desde Máx.'),
                         h('th', { className: 'text-right' }, 'Aportado'),
                         h('th', { className: 'text-right' }, 'Valor Total'),
-                        h('th', { className: 'text-right' }, '% Ganancia Total'),
-                        h('th', { className: 'text-right' }, '% Anualizado (TAE)'),
-                        h('th', { className: 'text-right' }, 'Peso'),
-                        h('th', { className: 'text-right' }, 'Última Var. Mercado')
+                        h('th', { className: 'text-right' }, 'Ganancia'),
+                        h('th', { className: 'text-right' }, 'TAE'),
+                        h('th', { className: 'text-right' }, 'Últ. Mercado')
                       )
                     ),
                     h(
@@ -457,39 +476,69 @@ export function InvestmentsView({
                           { key: it.fundId },
                           h(
                             'td',
-                            null,
+                            { className: 'mobile-full-cell' },
                             h(
                               'div',
-                              { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '600' } },
-                              h('span', { className: 'legend-dot', style: { background: it.fund.color } }),
+                              { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '700' } },
+                              h('span', { className: 'legend-dot', style: { background: it.fund.color, flexShrink: 0 } }),
                               it.fund.name
                             ),
-                            it.fund.isin
-                              ? h('div', { className: 'num', style: { fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '18px' } }, it.fund.isin)
-                              : null
+                            h(
+                              'div',
+                              { className: 'num', style: { fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '17px' } },
+                              `${it.fund.isin ? `${it.fund.isin} · ` : ''}${formatShares(it.participaciones)} part.`
+                            )
                           ),
-                          h('td', { className: 'text-right num' }, formatNAV(it.valor)),
-                          h('td', { className: 'text-right num' }, formatShares(it.participaciones)),
-                          h('td', { className: 'text-right num' }, formatEUR(it.aportado)),
-                          h('td', { className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(it.total)),
+                          h('td', { 'data-label': 'Valor Liq.', className: 'text-right num' }, formatNAV(it.valor)),
                           h(
                             'td',
-                            { className: `text-right num ${it.ganancia >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '700' } },
-                            h('div', null, formatSignedPct(it.rentabilidadPct)),
-                            h('div', { style: { fontSize: '11px', fontWeight: '500' } }, formatSignedEUR(it.ganancia))
+                            { 'data-label': 'Precio Medio', className: 'text-right num' },
+                            h('div', { style: { fontWeight: '600' } }, formatNAV(it.precioMedioCompra)),
+                            h(
+                              'div',
+                              {
+                                style: { fontSize: '11px' },
+                                className: it.vsPrecioMedioPct >= 0 ? 'text-good' : 'text-danger',
+                              },
+                              formatSignedPct(it.vsPrecioMedioPct)
+                            )
+                          ),
+                          h(
+                            'td',
+                            { 'data-label': 'Desde Máximo', className: 'text-right num' },
+                            it.drawdownPct < -0.05
+                              ? h('span', { className: 'badge badge-danger' }, formatSignedPct(it.drawdownPct))
+                              : h('span', { className: 'badge badge-good' }, 'En máx.')
+                          ),
+                          h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(it.aportado)),
+                          h(
+                            'td',
+                            { 'data-label': 'Valor Total', className: 'text-right num' },
+                            h('div', { style: { fontWeight: '700' } }, formatEUR(it.total)),
+                            h('div', { style: { fontSize: '11px', color: 'var(--text-muted)' } }, formatPct(it.pesoPct))
                           ),
                           h(
                             'td',
                             {
+                              'data-label': 'Ganancia Total',
+                              className: `text-right num ${it.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
+                              style: { fontWeight: '700' },
+                            },
+                            h('div', null, formatSignedPct(it.rentabilidadPct)),
+                            h('div', { style: { fontSize: '11.5px' } }, formatSignedEUR(it.ganancia))
+                          ),
+                          h(
+                            'td',
+                            {
+                              'data-label': 'TAE Anual',
                               className: `text-right num ${(it.annualizedXirrPct ?? 0) >= 0 ? 'text-good' : 'text-danger'}`,
                               style: { fontWeight: '700' },
                             },
-                            it.annualizedXirrPct !== null ? `${formatSignedPct(it.annualizedXirrPct)} / año` : '—'
+                            it.annualizedXirrPct !== null ? formatSignedPct(it.annualizedXirrPct) : '—'
                           ),
-                          h('td', { className: 'text-right num' }, formatPct(it.pesoPct)),
                           h(
                             'td',
-                            { className: 'text-right num' },
+                            { 'data-label': 'Últ. Mercado', className: 'text-right num' },
                             it.hasPrev
                               ? h(
                                   'div',
@@ -497,10 +546,10 @@ export function InvestmentsView({
                                   h(
                                     'span',
                                     { className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
-                                    `${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct)})`
+                                    formatSignedEUR(it.efectoMercadoEUR)
                                   ),
                                   Math.abs(it.nuevaAportacionEUR) > 0.005
-                                    ? h('div', { style: { fontSize: '11px', color: '#8b5cf6' } }, `Aportación: ${formatSignedEUR(it.nuevaAportacionEUR)}`)
+                                    ? h('div', { style: { fontSize: '11px', color: 'var(--invest-color)' } }, `Ap. ${formatSignedEUR(it.nuevaAportacionEUR)}`)
                                     : null
                                 )
                               : '—'
@@ -526,8 +575,8 @@ export function InvestmentsView({
             h(
               'div',
               null,
-              h('h3', { className: 'card-title' }, 'Historial Completo de Snapshots'),
-              h('p', { className: 'card-subtitle' }, 'Haz clic en cualquier fecha para desplegar el detalle de cada fondo o editarla.')
+              h('h3', { className: 'card-title' }, 'Historial de Fotos'),
+              h('p', { className: 'card-subtitle' }, 'Pulsa una fecha para ver el desglose o editarla.')
             )
           ),
           invData.timeline.length === 0
@@ -537,7 +586,7 @@ export function InvestmentsView({
                 { className: 'table-wrap' },
                 h(
                   'table',
-                  { className: 'data-table' },
+                  { className: 'data-table mobile-cards' },
                   h(
                     'thead',
                     null,
@@ -547,9 +596,9 @@ export function InvestmentsView({
                       h('th', null, 'Fecha'),
                       h('th', { className: 'text-right' }, 'Aportado'),
                       h('th', { className: 'text-right' }, 'Valor Total'),
-                      h('th', { className: 'text-right' }, 'Ganancia / % Total'),
-                      h('th', { className: 'text-right' }, 'Nueva Aportación'),
-                      h('th', { className: 'text-right' }, 'Efecto Puro Mercado'),
+                      h('th', { className: 'text-right' }, 'Ganancia'),
+                      h('th', { className: 'text-right' }, 'Aportación'),
+                      h('th', { className: 'text-right' }, 'Efecto Mercado'),
                       h('th', { className: 'text-right' }, 'Acciones')
                     )
                   ),
@@ -571,19 +620,19 @@ export function InvestmentsView({
                             },
                             h(
                               'td',
-                              { className: 'num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
+                              { 'data-label': 'Fecha', className: 'num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
                               `${isOpen ? '▼' : '▶'} ${formatDateES(snap.date)}`
                             ),
-                            h('td', { className: 'text-right num' }, formatEUR(snap.aportado)),
-                            h('td', { className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(snap.total)),
+                            h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(snap.aportado)),
+                            h('td', { 'data-label': 'Valor Total', className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(snap.total)),
                             h(
                               'td',
-                              { className: `text-right num ${snap.ganancia >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } },
+                              { 'data-label': 'Ganancia', className: `text-right num ${snap.ganancia >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } },
                               `${formatSignedEUR(snap.ganancia)} (${formatSignedPct(snap.rentabilidadPct)})`
                             ),
                             h(
                               'td',
-                              { className: 'text-right num' },
+                              { 'data-label': 'Aportación', className: 'text-right num' },
                               snap.hasPrev && Math.abs(snap.nuevaAportacionEUR) > 0.005
                                 ? h('span', { className: 'badge badge-accent' }, formatSignedEUR(snap.nuevaAportacionEUR))
                                 : h('span', { className: 'text-muted' }, '0,00 €')
@@ -591,6 +640,7 @@ export function InvestmentsView({
                             h(
                               'td',
                               {
+                                'data-label': 'Mercado',
                                 className: `text-right num ${
                                   !snap.hasPrev ? 'text-muted' : snap.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger'
                                 }`,
@@ -598,11 +648,11 @@ export function InvestmentsView({
                               },
                               snap.hasPrev
                                 ? `${formatSignedEUR(snap.efectoMercadoEUR)} (${formatSignedPct(snap.efectoMercadoPct)})`
-                                : 'Foto inicial'
+                                : 'Inicial'
                             ),
                             h(
                               'td',
-                              { className: 'text-right', onClick: (e) => e.stopPropagation() },
+                              { 'data-label': 'Acciones', className: 'text-right', onClick: (e) => e.stopPropagation() },
                               h(
                                 'button',
                                 {
@@ -619,7 +669,7 @@ export function InvestmentsView({
                                   className: 'btn btn-ghost btn-sm text-danger',
                                   onClick: async () => {
                                     await deleteSnapshot(snap.id);
-                                    showToast(`Snapshot del ${formatDateES(snap.date)} eliminado.`, 'good');
+                                    showToast(`Foto del ${formatDateES(snap.date)} eliminada.`, 'good');
                                   },
                                 },
                                 '✕'
@@ -632,10 +682,10 @@ export function InvestmentsView({
                                 { key: `${snap.id}_detail` },
                                 h(
                                   'td',
-                                  { colSpan: '7', style: { background: 'var(--bg-elevated)', padding: '12px 18px' } },
+                                  { colSpan: '7', className: 'mobile-full-cell', style: { background: 'var(--bg-elevated)', padding: '12px 16px' } },
                                   h(
                                     'div',
-                                    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' } },
+                                    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' } },
                                     snap.items.map((it) =>
                                       h(
                                         'div',
@@ -646,29 +696,20 @@ export function InvestmentsView({
                                             padding: '10px 12px',
                                             borderRadius: '8px',
                                             background: 'var(--bg-surface)',
-                                            border: `1px solid var(--border-color)`,
+                                            border: '1px solid var(--border-color)',
                                             borderLeft: `3px solid ${it.fund.color}`,
                                             fontSize: '12px',
                                           },
                                         },
                                         h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, it.fund.name),
-                                        h('div', null, `NAV: ${formatNAV(it.valor)} · Part.: ${formatShares(it.participaciones)}`),
+                                        h('div', null, `NAV: ${formatNAV(it.valor)} · P. Medio: ${formatNAV(it.precioMedioCompra)}`),
+                                        h('div', null, `Part.: ${formatShares(it.participaciones)}`),
                                         h('div', null, `Aportado: ${formatEUR(it.aportado)} · Total: `, h('strong', null, formatEUR(it.total))),
                                         h(
                                           'div',
                                           { className: it.ganancia >= 0 ? 'text-good' : 'text-danger' },
-                                          `Ganancia: ${formatSignedEUR(it.ganancia)} (${formatSignedPct(it.rentabilidadPct)}) · Peso: ${formatPct(it.pesoPct)}`
-                                        ),
-                                        it.hasPrev
-                                          ? h(
-                                              'div',
-                                              { style: { marginTop: '3px', color: 'var(--text-secondary)' } },
-                                              `Mercado: ${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct)})`,
-                                              Math.abs(it.nuevaAportacionEUR) > 0.005
-                                                ? ` · Aportación: ${formatSignedEUR(it.nuevaAportacionEUR)}`
-                                                : ''
-                                            )
-                                          : null
+                                          `Ganancia: ${formatSignedEUR(it.ganancia)} (${formatSignedPct(it.rentabilidadPct)})`
+                                        )
                                       )
                                     )
                                   )
@@ -700,7 +741,7 @@ export function InvestmentsView({
               'div',
               null,
               h('h3', { className: 'card-title' }, 'Catálogo de Fondos y Activos'),
-              h('p', { className: 'card-subtitle' }, 'Preparado para añadir nuevos fondos indexados, ETFs o activos en el futuro.')
+              h('p', { className: 'card-subtitle' }, 'Añade o gestiona los fondos indexados y ETFs de tu cartera.')
             )
           ),
           h(
@@ -712,8 +753,8 @@ export function InvestmentsView({
             h('input', {
               type: 'text',
               className: 'input',
-              style: { flex: '2 1 240px' },
-              placeholder: 'Nombre del fondo (ej. Vanguard Global Small-Cap Index)',
+              style: { flex: '2 1 220px' },
+              placeholder: 'Nombre del fondo',
               value: newFundName,
               onChange: (e) => setNewFundName(e.target.value),
               required: true,
@@ -721,8 +762,8 @@ export function InvestmentsView({
             h('input', {
               type: 'text',
               className: 'input num',
-              style: { flex: '1 1 150px' },
-              placeholder: 'ISIN (ej. IE00B42W4L06)',
+              style: { flex: '1 1 140px' },
+              placeholder: 'ISIN',
               value: newFundIsin,
               onChange: (e) => setNewFundIsin(e.target.value),
             }),
@@ -739,7 +780,7 @@ export function InvestmentsView({
             { className: 'table-wrap' },
             h(
               'table',
-              { className: 'data-table' },
+              { className: 'data-table mobile-cards' },
               h(
                 'thead',
                 null,
@@ -747,8 +788,9 @@ export function InvestmentsView({
                   'tr',
                   null,
                   h('th', null, 'Color'),
-                  h('th', null, 'Nombre del Fondo'),
+                  h('th', null, 'Fondo'),
                   h('th', null, 'ISIN'),
+                  h('th', { className: 'text-right' }, '% Objetivo'),
                   h('th', null, 'Estado')
                 )
               ),
@@ -761,7 +803,7 @@ export function InvestmentsView({
                     { key: f.id },
                     h(
                       'td',
-                      null,
+                      { 'data-label': 'Color' },
                       h('input', {
                         type: 'color',
                         value: f.color,
@@ -769,11 +811,18 @@ export function InvestmentsView({
                         style: { width: '32px', height: '28px', border: 'none', background: 'transparent', cursor: 'pointer' },
                       })
                     ),
-                    h('td', { style: { fontWeight: '600' } }, f.name),
-                    h('td', { className: 'num text-muted' }, f.isin || '—'),
+                    h('td', { 'data-label': 'Fondo', style: { fontWeight: '600' } }, f.name),
+                    h('td', { 'data-label': 'ISIN', className: 'num text-muted' }, f.isin || '—'),
                     h(
                       'td',
-                      null,
+                      { 'data-label': '% Objetivo', className: 'text-right num' },
+                      f.targetWeightPct !== null && f.targetWeightPct !== undefined
+                        ? formatPct(f.targetWeightPct)
+                        : 'Auto'
+                    ),
+                    h(
+                      'td',
+                      { 'data-label': 'Estado' },
                       h(
                         'button',
                         {
@@ -792,7 +841,6 @@ export function InvestmentsView({
         )
       : null,
 
-    // Edit Snapshot Modal (for historical edits from Historial tab)
     snapshotModalState
       ? h(ManualSnapshotModal, {
           modalState: snapshotModalState,
@@ -814,15 +862,256 @@ export function InvestmentsView({
 }
 
 /**
- * NEW: Inline Daily/Weekly Curve Updater directly inside InvestmentsView!
- * Supports 2D keyboard arrow navigation (▲/▼ between funds, ◀/▶ between columns, Enter to save & update curves).
+ * 4.1 Buy-Only DCA Rebalance Calculator ("¿Dónde meto mi próxima aportación?")
+ */
+function RebalanceCalculatorPanel({
+  funds,
+  latestSnapshot,
+  defaultAmount = 150,
+  onApplyToUpdater,
+  onClose,
+  showToast,
+}) {
+  const activeFunds = useMemo(() => funds.filter((f) => f.active !== false), [funds]);
+  const [contribStr, setContribStr] = useState(() => String(defaultAmount || 150).replace('.', ','));
+  const [weightsStrMap, setWeightsStrMap] = useState(() => {
+    const init = getInitialTargetWeightsMap(funds, latestSnapshot);
+    const out = {};
+    for (const [k, v] of Object.entries(init)) out[k] = String(v).replace('.', ',');
+    return out;
+  });
+
+  const numericWeights = useMemo(() => {
+    const out = {};
+    for (const f of activeFunds) {
+      out[f.id] = Math.max(0, round2(parseFlexibleNumber(weightsStrMap[f.id]) || 0));
+    }
+    return out;
+  }, [activeFunds, weightsStrMap]);
+
+  const contribNum = Math.max(0, round2(parseFlexibleNumber(contribStr) || 0));
+
+  const plan = useMemo(
+    () => computeRebalancePlan(funds, latestSnapshot, numericWeights, contribNum),
+    [funds, latestSnapshot, numericWeights, contribNum]
+  );
+
+  const handleSaveTargetWeights = async () => {
+    if (Math.abs(plan.weightSumPct - 100) > 0.05) {
+      showToast(`Los pesos objetivo deben sumar 100% (actual: ${formatPct(plan.weightSumPct)}).`, 'warn');
+      return;
+    }
+    for (const f of activeFunds) {
+      await saveFund({ ...f, targetWeightPct: numericWeights[f.id] });
+    }
+    showToast('Pesos objetivo guardados en tu cartera.', 'good');
+  };
+
+  const handleTransferToUpdater = () => {
+    const buyMap = {};
+    for (const r of plan.rows) {
+      if (r.buyEUR > 0) buyMap[r.fundId] = r.buyEUR;
+    }
+    onApplyToUpdater(buyMap);
+  };
+
+  return h(
+    'div',
+    {
+      className: 'card',
+      style: { marginBottom: '16px', borderLeft: '4px solid var(--aqua)' },
+    },
+    h(
+      'div',
+      { className: 'card-header' },
+      h(
+        'div',
+        null,
+        h('h3', { className: 'card-title' }, '⚖ Calculadora de Rebalanceo DCA (Sin Vender)'),
+        h(
+          'p',
+          { className: 'card-subtitle' },
+          'Reparte tu próxima aportación únicamente entre los fondos infraponderados para acercarte a tu % objetivo.'
+        )
+      ),
+      h(
+        'div',
+        { className: 'toolbar-group' },
+        h(
+          'span',
+          {
+            className: `badge num ${Math.abs(plan.weightSumPct - 100) <= 0.05 ? 'badge-good' : 'badge-warn'}`,
+          },
+          `Objetivos: ${formatPct(plan.weightSumPct)}`
+        ),
+        h(
+          'button',
+          { type: 'button', className: 'btn btn-sm', onClick: handleSaveTargetWeights },
+          'Guardar % objetivo'
+        ),
+        onClose
+          ? h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
+          : null
+      )
+    ),
+
+    // Contribution Input + Quick Preset Chips
+    h(
+      'div',
+      {
+        style: {
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+          marginBottom: '14px',
+          padding: '10px 12px',
+          borderRadius: '8px',
+          background: 'var(--bg-elevated)',
+          border: '1px solid var(--border-color)',
+        },
+      },
+      h(
+        'div',
+        { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' } },
+        h('label', { style: { fontWeight: '700', fontSize: '13px' } }, 'Próxima aportación (€):'),
+        h('input', {
+          type: 'text',
+          inputMode: 'decimal',
+          className: 'input num',
+          style: { width: '120px', fontWeight: '800' },
+          value: contribStr,
+          onChange: (e) => setContribStr(e.target.value),
+        }),
+        h(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', gap: '5px' } },
+          [100, 150, 250, 500].map((preset) =>
+            h(
+              'button',
+              {
+                key: preset,
+                type: 'button',
+                className: 'chip-btn num',
+                onClick: () => setContribStr(String(preset)),
+              },
+              `${preset} €`
+            )
+          )
+        )
+      ),
+      contribNum > 0
+        ? h(
+            'button',
+            { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleTransferToUpdater },
+            'Pasar compra al actualizador ⚡'
+          )
+        : null
+    ),
+
+    h(
+      'div',
+      { className: 'table-wrap' },
+      h(
+        'table',
+        { className: 'data-table mobile-cards' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', null, 'Fondo'),
+            h('th', { className: 'text-right' }, 'Peso Actual'),
+            h('th', { className: 'text-right' }, '% Objetivo'),
+            h('th', { className: 'text-right' }, 'Desviación'),
+            h('th', { className: 'text-right' }, 'Aportar Ahora'),
+            h('th', { className: 'text-right' }, 'Peso Final')
+          )
+        ),
+        h(
+          'tbody',
+          null,
+          plan.rows.map((r) =>
+            h(
+              'tr',
+              { key: r.fundId },
+              h(
+                'td',
+                { 'data-label': 'Fondo' },
+                h(
+                  'div',
+                  { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: '700' } },
+                  h('span', { className: 'legend-dot', style: { background: r.fund.color, flexShrink: 0 } }),
+                  r.fund.name
+                )
+              ),
+              h(
+                'td',
+                { 'data-label': 'Peso Actual', className: 'text-right num' },
+                `${formatPct(r.currentPct)} (${formatEUR(r.currentTotal)})`
+              ),
+              h(
+                'td',
+                { 'data-label': '% Objetivo', className: 'text-right num' },
+                h('input', {
+                  type: 'text',
+                  inputMode: 'decimal',
+                  className: 'input num',
+                  style: { width: '76px', padding: '4px 8px', textAlign: 'right', display: 'inline-block' },
+                  value: weightsStrMap[r.fundId] ?? '',
+                  onChange: (e) =>
+                    setWeightsStrMap({ ...weightsStrMap, [r.fundId]: e.target.value }),
+                })
+              ),
+              h(
+                'td',
+                {
+                  'data-label': 'Desviación',
+                  className: `text-right num ${Math.abs(r.gapPct) <= 1 ? 'text-good' : 'text-warn'}`,
+                },
+                `${formatSignedPct(r.gapPct).replace(' %', ' pp')}`
+              ),
+              h(
+                'td',
+                { 'data-label': 'Aportar Ahora', className: 'text-right num' },
+                r.buyEUR > 0
+                  ? h(
+                      'div',
+                      null,
+                      h('span', { className: 'badge badge-good', style: { fontSize: '12.5px' } }, `+${formatEUR(r.buyEUR)}`),
+                      r.estShares > 0
+                        ? h('div', { style: { fontSize: '11px', color: 'var(--text-muted)' } }, `≈ +${formatShares(r.estShares)} part.`)
+                        : null
+                    )
+                  : h('span', { className: 'text-muted' }, '0,00 €')
+              ),
+              h(
+                'td',
+                { 'data-label': 'Peso Final', className: 'text-right num', style: { fontWeight: '700' } },
+                formatPct(r.postPct)
+              )
+            )
+          )
+        )
+      )
+    )
+  );
+}
+
+/**
+ * Inline Daily/Weekly Curve Updater (with 2D Arrow-Key Grid Navigation)
  */
 function InlineQuickCurveUpdater({
   funds,
   timeline,
   pendingBudgetSync,
+  prefilledBuys,
+  onClearPrefilledBuys,
   onClearBudgetSync,
   onSuggestBudgetAllocation,
+  onClose,
   showToast,
 }) {
   const gridRef = useRef(null);
@@ -834,10 +1123,28 @@ function InlineQuickCurveUpdater({
   const [buyAmount, setBuyAmount] = useState('');
   const [buyShares, setBuyShares] = useState('');
 
-  // Re-sync draft rows whenever user changes date or timeline updates
   useEffect(() => {
-    setRows(buildPrefilledSnapshotDraft(funds, timeline, date).rows);
-  }, [date, funds, timeline]);
+    const baseRows = buildPrefilledSnapshotDraft(funds, timeline, date).rows;
+    if (prefilledBuys && prefilledBuys.map) {
+      const nextRows = baseRows.map((r) => {
+        const addEur = Number(prefilledBuys.map[r.fundId]) || 0;
+        if (addEur <= 0) return r;
+        const nav = round4(parseFlexibleNumber(r.valor) || r.prevValor || 0);
+        const curAp = round2(parseFlexibleNumber(r.aportado) || 0);
+        const curPart = round4(parseFlexibleNumber(r.participaciones) || 0);
+        const addPart = nav > 0 ? round4(addEur / nav) : 0;
+        return {
+          ...r,
+          aportado: String(round2(curAp + addEur)).replace('.', ','),
+          participaciones: String(round4(curPart + addPart)).replace('.', ','),
+        };
+      });
+      setRows(nextRows);
+      if (onClearPrefilledBuys) onClearPrefilledBuys();
+    } else {
+      setRows(baseRows);
+    }
+  }, [date, funds, timeline, prefilledBuys]);
 
   const existingSnapForDate = useMemo(
     () => timeline.find((s) => s.date === date) || null,
@@ -877,7 +1184,6 @@ function InlineQuickCurveUpdater({
     setBuyShares('');
   };
 
-  // 2D Arrow-Key Grid Navigation across [rowIdx, colIdx]
   const focusCell = (rIdx, cIdx) => {
     if (!gridRef.current) return;
     const target = gridRef.current.querySelector(
@@ -972,8 +1278,8 @@ function InlineQuickCurveUpdater({
 
     showToast(
       wasNewDate
-        ? `Nuevo punto añadido a las curvas (${formatDateES(date)} · ${formatEUR(sumTotal)}) y autoguardado.`
-        : `Valores del ${formatDateES(date)} actualizados (${formatEUR(sumTotal)}) y autoguardados.`,
+        ? `Nuevo punto guardado (${formatDateES(date)} · ${formatEUR(sumTotal)}).`
+        : `Valores del ${formatDateES(date)} actualizados (${formatEUR(sumTotal)}).`,
       'good'
     );
 
@@ -986,13 +1292,14 @@ function InlineQuickCurveUpdater({
         amount: totalNewContribution,
       });
     }
+    if (onClose) onClose();
   };
 
   return h(
     'div',
     {
       className: 'card',
-      style: { marginBottom: '18px', borderLeft: '4px solid var(--accent)' },
+      style: { marginBottom: '16px', borderLeft: '4px solid var(--accent)' },
       ref: gridRef,
     },
     h(
@@ -1007,15 +1314,15 @@ function InlineQuickCurveUpdater({
           h(
             'div',
             { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
-            h('h3', { className: 'card-title' }, '⚡ Actualizar Valores del Fondo y Alimentar Curvas'),
+            h('h3', { className: 'card-title' }, '⚡ Actualizar Valores de Fondos'),
             existingSnapForDate
-              ? h('span', { className: 'badge badge-warn' }, `Editando foto existente del ${formatDateES(date)}`)
-              : h('span', { className: 'badge badge-good' }, `Nuevo punto para las curvas (${formatDateES(date)})`)
+              ? h('span', { className: 'badge badge-warn' }, `Editando ${formatDateES(date)}`)
+              : h('span', { className: 'badge badge-good' }, `Nueva foto ${formatDateES(date)}`)
           ),
           h(
             'p',
-            { className: 'card-subtitle' },
-            '⌨ Usa las flechas ▲▼ para bajar/subir de fondo, ◀▶ para cambiar de columna y Enter para guardar y dibujar la curva.'
+            { className: 'card-subtitle kb-hint' },
+            '⌨ Flechas ▲▼ cambiar fondo · ◀▶ cambiar columna · Enter guardar'
           )
         ),
         h(
@@ -1027,14 +1334,13 @@ function InlineQuickCurveUpdater({
               type: 'button',
               className: 'btn btn-sm',
               onClick: () => setDate(shiftISODate(date, -1)),
-              title: 'Día anterior',
             },
             '◀'
           ),
           h('input', {
             type: 'date',
             className: 'input num',
-            style: { width: '150px', padding: '6px 10px' },
+            style: { width: '148px', padding: '6px 10px' },
             value: date,
             onKeyDown: (e) => {
               if (e.key === 'ArrowLeft') { e.preventDefault(); setDate(shiftISODate(date, -1)); }
@@ -1050,7 +1356,6 @@ function InlineQuickCurveUpdater({
               type: 'button',
               className: 'btn btn-sm',
               onClick: () => setDate(shiftISODate(date, 1)),
-              title: 'Día siguiente',
             },
             '▶'
           ),
@@ -1064,7 +1369,7 @@ function InlineQuickCurveUpdater({
           h(
             'button',
             { type: 'submit', className: 'btn btn-primary' },
-            existingSnapForDate ? '💾 Actualizar Curvas' : '+ Guardar y Dibujar Curva'
+            existingSnapForDate ? 'Actualizar' : '+ Guardar en Curva'
           )
         )
       ),
@@ -1073,9 +1378,9 @@ function InlineQuickCurveUpdater({
         ? h(
             'div',
             { className: 'alert-box alert-info' },
-            `Sincronización 50/30/20: registraste una inversión de `,
+            `Aportación registrada en 50/30/20: `,
             h('strong', { className: 'num' }, formatEUR(pendingBudgetSync.amount)),
-            ` ("${pendingBudgetSync.concept}"). Usa "+ Compra" en el fondo correspondiente.`
+            ` ("${pendingBudgetSync.concept}"). Usa "+ Compra" en el fondo elegido.`
           )
         : null,
 
@@ -1084,7 +1389,7 @@ function InlineQuickCurveUpdater({
         { className: 'table-wrap' },
         h(
           'table',
-          { className: 'data-table' },
+          { className: 'data-table mobile-cards' },
           h(
             'thead',
             null,
@@ -1092,11 +1397,11 @@ function InlineQuickCurveUpdater({
               'tr',
               null,
               h('th', null, 'Fondo'),
-              h('th', null, 'VALOR Liquidativo (€)'),
-              h('th', null, 'APORTADO Acum. (€)'),
+              h('th', null, 'VALOR Liq. (€)'),
+              h('th', null, 'APORTADO (€)'),
               h('th', null, 'PARTICIPACIONES'),
-              h('th', { className: 'text-right' }, 'TOTAL Calculado'),
-              h('th', { className: 'text-right' }, 'Ganancia / Var. Hoy')
+              h('th', { className: 'text-right' }, 'TOTAL'),
+              h('th', { className: 'text-right' }, 'Ganancia / Hoy')
             )
           ),
           h(
@@ -1108,11 +1413,11 @@ function InlineQuickCurveUpdater({
                 { key: r.fundId },
                 h(
                   'td',
-                  null,
+                  { className: 'mobile-full-cell' },
                   h(
                     'div',
-                    { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '600' } },
-                    h('span', { className: 'legend-dot', style: { background: r.color } }),
+                    { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '700' } },
+                    h('span', { className: 'legend-dot', style: { background: r.color, flexShrink: 0 } }),
                     r.fundName
                   ),
                   h(
@@ -1120,7 +1425,7 @@ function InlineQuickCurveUpdater({
                     {
                       type: 'button',
                       className: 'btn btn-ghost btn-sm',
-                      style: { padding: '1px 6px', fontSize: '11px', color: 'var(--accent)' },
+                      style: { padding: '1px 6px', fontSize: '11px', color: 'var(--accent)', alignSelf: 'flex-start' },
                       onClick: () => setOpenBuyFundId(openBuyFundId === r.fundId ? null : r.fundId),
                     },
                     '+ Compra / Aportación'
@@ -1128,7 +1433,7 @@ function InlineQuickCurveUpdater({
                 ),
                 h(
                   'td',
-                  { style: { width: '155px' } },
+                  { 'data-label': 'VALOR Liq. (€)', className: 'mobile-full-cell', style: { width: '150px' } },
                   h('input', {
                     type: 'text',
                     inputMode: 'decimal',
@@ -1144,7 +1449,7 @@ function InlineQuickCurveUpdater({
                 ),
                 h(
                   'td',
-                  { style: { width: '145px' } },
+                  { 'data-label': 'APORTADO (€)', className: 'mobile-full-cell', style: { width: '140px' } },
                   h('input', {
                     type: 'text',
                     inputMode: 'decimal',
@@ -1159,7 +1464,7 @@ function InlineQuickCurveUpdater({
                 ),
                 h(
                   'td',
-                  { style: { width: '145px' } },
+                  { 'data-label': 'PARTICIPACIONES', className: 'mobile-full-cell', style: { width: '140px' } },
                   h('input', {
                     type: 'text',
                     inputMode: 'decimal',
@@ -1174,17 +1479,12 @@ function InlineQuickCurveUpdater({
                 ),
                 h(
                   'td',
-                  { className: 'text-right num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
-                  formatEUR(r.numTotal),
-                  h(
-                    'div',
-                    { style: { fontSize: '11px', color: 'var(--text-muted)', fontWeight: '400' } },
-                    `Peso: ${sumTotal > 0 ? formatPct((r.numTotal / sumTotal) * 100) : '0,00 %'}`
-                  )
+                  { 'data-label': 'TOTAL', className: 'text-right num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
+                  `${formatEUR(r.numTotal)} (${sumTotal > 0 ? formatPct((r.numTotal / sumTotal) * 100) : '0,00 %'})`
                 ),
                 h(
                   'td',
-                  { className: 'text-right num', style: { whiteSpace: 'nowrap' } },
+                  { 'data-label': 'Ganancia / Hoy', className: 'text-right num', style: { whiteSpace: 'nowrap' } },
                   h(
                     'div',
                     { className: r.ganancia >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
@@ -1207,24 +1507,26 @@ function InlineQuickCurveUpdater({
                     { key: `${r.fundId}_buy` },
                     h(
                       'td',
-                      { colSpan: '6', style: { background: 'var(--bg-elevated)', padding: '9px 14px' } },
+                      { colSpan: '6', className: 'mobile-full-cell', style: { background: 'var(--bg-elevated)', padding: '9px 14px' } },
                       h(
                         'div',
                         { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', fontSize: '12px' } },
-                        h('strong', null, `Sumar nueva compra en ${r.fundName}:`),
+                        h('strong', null, `Sumar compra en ${r.fundName}:`),
                         h('input', {
                           type: 'text',
+                          inputMode: 'decimal',
                           className: 'input num',
-                          style: { width: '140px', padding: '5px 8px' },
+                          style: { width: '130px', padding: '5px 8px' },
                           placeholder: '+ Importe (€)',
                           value: buyAmount,
                           onChange: (e) => setBuyAmount(e.target.value),
                         }),
                         h('input', {
                           type: 'text',
+                          inputMode: 'decimal',
                           className: 'input num',
-                          style: { width: '175px', padding: '5px 8px' },
-                          placeholder: '+ Participaciones (o auto)',
+                          style: { width: '165px', padding: '5px 8px' },
+                          placeholder: '+ Part. (auto si vacío)',
                           value: buyShares,
                           onChange: (e) => setBuyShares(e.target.value),
                         }),
@@ -1247,7 +1549,6 @@ function InlineQuickCurveUpdater({
         )
       ),
 
-      // Live Footer Preview inside Inline Card
       h(
         'div',
         {
@@ -1265,18 +1566,18 @@ function InlineQuickCurveUpdater({
             fontSize: '12.5px',
           },
         },
-        h('span', null, 'Vista previa Total: ', h('strong', null, formatEUR(sumTotal))),
+        h('span', null, 'Total: ', h('strong', null, formatEUR(sumTotal))),
         h('span', null, 'Aportado: ', h('strong', null, formatEUR(sumAportado))),
         h(
           'span',
           { className: sumGanancia >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '700' } },
-          `Ganancia Total: ${formatSignedPct(sumRentPct)} (${formatSignedEUR(sumGanancia)})`
+          `Ganancia: ${formatSignedPct(sumRentPct)} (${formatSignedEUR(sumGanancia)})`
         ),
         refPriorSnap
           ? h(
               'span',
               null,
-              'Variación mercado vs anterior: ',
+              'Mercado vs anterior: ',
               h(
                 'strong',
                 { className: totalMarketDelta >= 0 ? 'text-good' : 'text-danger' },
@@ -1289,9 +1590,6 @@ function InlineQuickCurveUpdater({
   );
 }
 
-/**
- * Historical Edit Modal (used when clicking "Editar" on a past snapshot in Historial)
- */
 function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast }) {
   const snap = modalState.snapshot;
   const [date, setDate] = useState(snap.date);
@@ -1334,7 +1632,7 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
       total: r.numTotal,
     }));
     await saveSnapshotWithItems({ id: snap.id, date, notes, source: snap.source }, items);
-    showToast(`Snapshot del ${formatDateES(date)} actualizado y autoguardado.`, 'good');
+    showToast(`Foto del ${formatDateES(date)} actualizada.`, 'good');
     onSaved();
   };
 
@@ -1347,7 +1645,7 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
       h(
         'div',
         { className: 'modal-header' },
-        h('h3', { className: 'card-title' }, `Editar Snapshot (${formatDateES(date)})`),
+        h('h3', { className: 'card-title' }, `Editar Foto (${formatDateES(date)})`),
         h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
       ),
       h(
@@ -1377,7 +1675,7 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
             { className: 'table-wrap' },
             h(
               'table',
-              { className: 'data-table' },
+              { className: 'data-table mobile-cards' },
               h(
                 'thead',
                 null,
@@ -1398,11 +1696,11 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
                   h(
                     'tr',
                     { key: r.fundId },
-                    h('td', { style: { fontWeight: '600' } }, r.fundName),
-                    h('td', null, h('input', { type: 'text', className: 'input num', value: r.valor, onChange: (e) => updateRowField(r.fundId, 'valor', e.target.value) })),
-                    h('td', null, h('input', { type: 'text', className: 'input num', value: r.aportado, onChange: (e) => updateRowField(r.fundId, 'aportado', e.target.value) })),
-                    h('td', null, h('input', { type: 'text', className: 'input num', value: r.participaciones, onChange: (e) => updateRowField(r.fundId, 'participaciones', e.target.value) })),
-                    h('td', { className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(r.numTotal))
+                    h('td', { 'data-label': 'Fondo', style: { fontWeight: '600' } }, r.fundName),
+                    h('td', { 'data-label': 'VALOR Liq.', className: 'mobile-full-cell' }, h('input', { type: 'text', className: 'input num', value: r.valor, onChange: (e) => updateRowField(r.fundId, 'valor', e.target.value) })),
+                    h('td', { 'data-label': 'APORTADO', className: 'mobile-full-cell' }, h('input', { type: 'text', className: 'input num', value: r.aportado, onChange: (e) => updateRowField(r.fundId, 'aportado', e.target.value) })),
+                    h('td', { 'data-label': 'PARTICIPACIONES', className: 'mobile-full-cell' }, h('input', { type: 'text', className: 'input num', value: r.participaciones, onChange: (e) => updateRowField(r.fundId, 'participaciones', e.target.value) })),
+                    h('td', { 'data-label': 'TOTAL', className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(r.numTotal))
                   )
                 )
               )
@@ -1420,9 +1718,6 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
   );
 }
 
-/**
- * Specific Importer & Review Assistant for FONDOS DE INVERSIÓN.xlsx
- */
 function ExcelImportWizardModal({ onClose, showToast }) {
   const [analysis, setAnalysis] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -1476,7 +1771,7 @@ function ExcelImportWizardModal({ onClose, showToast }) {
       });
       await importExcelBundle(payload);
       showToast(
-        `Importados y autoguardados ${payload.snapshots.length} snapshots y ${payload.funds.length} fondos.`,
+        `Importados ${payload.snapshots.length} snapshots y ${payload.funds.length} fondos.`,
         'good'
       );
       onClose();
@@ -1497,8 +1792,8 @@ function ExcelImportWizardModal({ onClose, showToast }) {
         h(
           'div',
           null,
-          h('h3', { className: 'card-title' }, 'Asistente de Importación — FONDOS DE INVERSIÓN.xlsx'),
-          h('p', { className: 'card-subtitle' }, 'Parser de bloques verticales (A:G), recálculo homogéneo ignorando F/H/I/J y revisión previa.')
+          h('h3', { className: 'card-title' }, 'Importar FONDOS DE INVERSIÓN.xlsx'),
+          h('p', { className: 'card-subtitle' }, 'Lectura de bloques A:G y recálculo homogéneo.')
         ),
         h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
       ),
@@ -1526,7 +1821,7 @@ function ExcelImportWizardModal({ onClose, showToast }) {
                 onChange: (e) => handleFile(e.target.files && e.target.files[0]),
               }),
               h('div', { style: { fontSize: '28px', marginBottom: '8px' } }, '📊'),
-              h('div', { style: { fontWeight: '700', fontSize: '15px', marginBottom: '4px' } }, loading ? 'Analizando Hoja1...' : 'Haz clic o arrastra aquí FONDOS DE INVERSIÓN.xlsx')
+              h('div', { style: { fontWeight: '700', fontSize: '15px', marginBottom: '4px' } }, loading ? 'Analizando Hoja1...' : 'Selecciona o arrastra FONDOS DE INVERSIÓN.xlsx')
             )
           : h(
               'div',
@@ -1534,15 +1829,15 @@ function ExcelImportWizardModal({ onClose, showToast }) {
               h(
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' } },
-                h('span', { className: 'badge badge-good' }, `✓ Hoja "${analysis.sheetName}" leída`),
-                h('span', { className: 'badge badge-accent num' }, `${analysis.blocks.length} bloques temporales`),
-                h('span', { className: 'badge badge-neutral num' }, `${analysis.funds.length} fondos detectados`)
+                h('span', { className: 'badge badge-good' }, `✓ Hoja "${analysis.sheetName}"`),
+                h('span', { className: 'badge badge-accent num' }, `${analysis.blocks.length} bloques`),
+                h('span', { className: 'badge badge-neutral num' }, `${analysis.funds.length} fondos`)
               ),
               analysis.undatedBlocks.length > 0
                 ? h(
                     'div',
                     { className: 'card', style: { marginBottom: '16px', borderColor: 'var(--warn)' } },
-                    h('h4', { style: { margin: '0 0 8px', color: 'var(--warn)', fontSize: '14px' } }, `⚠ ${analysis.undatedBlocks.length} Bloque(s) sin fecha — Asignación manual obligatoria`),
+                    h('h4', { style: { margin: '0 0 8px', color: 'var(--warn)', fontSize: '14px' } }, `⚠ ${analysis.undatedBlocks.length} Bloque(s) sin fecha`),
                     analysis.undatedBlocks.map((blk) =>
                       h(
                         'div',
@@ -1572,25 +1867,25 @@ function ExcelImportWizardModal({ onClose, showToast }) {
                     { className: 'card', style: { marginBottom: '16px' } },
                     h(
                       'div',
-                      { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' } },
-                      h('h4', { style: { margin: 0, fontSize: '13.5px' } }, `Discrepancias VALOR × PARTICIPACIONES vs TOTAL (${analysis.discrepancies.length} filas)`),
+                      { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' } },
+                      h('h4', { style: { margin: 0, fontSize: '13.5px' } }, `Discrepancias VALOR × PARTICIPACIONES (${analysis.discrepancies.length})`),
                       h(
                         'div',
                         { className: 'toolbar-group' },
                         h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setAllDiscrepancies('calculated') }, 'Recalcular todas'),
-                        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setAllDiscrepancies('excel') }, 'Usar Excel en todas')
+                        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setAllDiscrepancies('excel') }, 'Usar Excel')
                       )
                     ),
                     analysis.discrepancies.map((d) => {
                       const sel = rowResolutions[d.key] || 'calculated';
                       return h(
                         'div',
-                        { key: d.key, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border-color)' } },
+                        { key: d.key, style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '6px 0', borderTop: '1px solid var(--border-color)' } },
                         h('span', { className: 'num' }, `Fila ${d.rowNumber} (${formatDateES(d.blockDate)}) · ${d.name.split(' ').slice(0, 2).join(' ')}`),
                         h(
                           'div',
                           { className: 'segmented' },
-                          h('button', { type: 'button', className: sel === 'calculated' ? 'active' : '', onClick: () => setRowResolutions({ ...rowResolutions, [d.key]: 'calculated' }) }, `Recalculado (${formatEUR(d.calculatedTotal)})`),
+                          h('button', { type: 'button', className: sel === 'calculated' ? 'active' : '', onClick: () => setRowResolutions({ ...rowResolutions, [d.key]: 'calculated' }) }, `Recalc. (${formatEUR(d.calculatedTotal)})`),
                           h('button', { type: 'button', className: sel === 'excel' ? 'active' : '', onClick: () => setRowResolutions({ ...rowResolutions, [d.key]: 'excel' }) }, `Excel (${formatEUR(d.excelTotal)})`)
                         )
                       );
@@ -1602,14 +1897,14 @@ function ExcelImportWizardModal({ onClose, showToast }) {
                     'label',
                     { className: 'checkbox-row', style: { marginBottom: '8px' } },
                     h('input', { type: 'checkbox', checked: includeAnnualLO, onChange: (e) => setIncludeAnnualLO(e.target.checked) }),
-                    h('span', null, h('strong', null, `Importar tabla de Histórico Anual 2024–2026 (columnas L:O — ${analysis.annualSummaries.length} registros)`))
+                    h('span', null, h('strong', null, `Importar Histórico Anual 2024–2026 (${analysis.annualSummaries.length} registros)`))
                   )
                 : null,
               h(
                 'label',
                 { className: 'checkbox-row' },
                 h('input', { type: 'checkbox', checked: replaceExisting, onChange: (e) => setReplaceExisting(e.target.checked) }),
-                h('span', null, h('strong', null, 'Reemplazar historial de inversiones previo'))
+                h('span', null, h('strong', null, 'Reemplazar historial previo'))
               )
             )
       ),
@@ -1618,7 +1913,7 @@ function ExcelImportWizardModal({ onClose, showToast }) {
         { className: 'modal-footer' },
         h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancelar'),
         analysis
-          ? h('button', { type: 'button', className: 'btn btn-primary', onClick: handleConfirmImport }, `Confirmar e Importar ${analysis.blocks.length} Snapshots`)
+          ? h('button', { type: 'button', className: 'btn btn-primary', onClick: handleConfirmImport }, `Importar ${analysis.blocks.length} Fotos`)
           : null
       )
     )
@@ -1662,7 +1957,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
     setAportado('');
     setGanado('');
     setRentPct('');
-    showToast('Registro anual guardado y autoguardado.', 'good');
+    showToast('Registro anual guardado.', 'good');
   };
 
   return h(
@@ -1676,25 +1971,20 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
             h(
               'div',
               { key: y.year, className: 'kpi-card' },
-              h('div', { className: 'kpi-label' }, `Consolidado Año ${y.year}`),
+              h('div', { className: 'kpi-label' }, `Consolidado ${y.year}`),
               h('div', { className: 'kpi-value num text-good' }, formatSignedEUR(y.ganado)),
-              h('div', { className: 'kpi-meta num' }, `Aportado en ${y.year}: ${formatEUR(y.aportado)}`)
+              h('div', { className: 'kpi-meta num' }, `Aportado ${formatEUR(y.aportado)}`)
             )
           )
         )
       : null,
     h(
       'div',
-      { className: 'card', style: { marginBottom: '18px' } },
+      { className: 'card', style: { marginBottom: '16px' } },
       h(
         'div',
         { className: 'card-header' },
-        h(
-          'div',
-          null,
-          h('h3', { className: 'card-title' }, 'Referencia Histórica Anual (2024–2026 · Columnas L:O)'),
-          h('p', { className: 'card-subtitle' }, 'También utilizada para ponderar con precisión tu rentabilidad anualizada (TIR) desde 2024.')
-        )
+        h('h3', { className: 'card-title' }, 'Histórico Anual de Fondos (2024–2026)')
       ),
       annualSummaries.length === 0
         ? h('div', { className: 'empty-state' }, 'Sin registros anuales.')
@@ -1703,7 +1993,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
             { className: 'table-wrap' },
             h(
               'table',
-              { className: 'data-table' },
+              { className: 'data-table mobile-cards' },
               h(
                 'thead',
                 null,
@@ -1712,10 +2002,10 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
                   null,
                   h('th', null, 'Fondo'),
                   h('th', null, 'Año'),
-                  h('th', { className: 'text-right' }, 'Aportado Año'),
-                  h('th', { className: 'text-right' }, 'Ganado Año'),
-                  h('th', { className: 'text-right' }, 'Rentabilidad Anual'),
-                  h('th', { className: 'text-right' }, 'Media Interanual'),
+                  h('th', { className: 'text-right' }, 'Aportado'),
+                  h('th', { className: 'text-right' }, 'Ganado'),
+                  h('th', { className: 'text-right' }, 'Rentabilidad'),
+                  h('th', { className: 'text-right' }, 'Media'),
                   h('th', { className: 'text-right' }, 'Acciones')
                 )
               ),
@@ -1726,15 +2016,15 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
                   h(
                     'tr',
                     { key: item.id },
-                    h('td', { style: { fontWeight: '600' } }, item.fundName),
-                    h('td', { className: 'num', style: { fontWeight: '700' } }, item.year),
-                    h('td', { className: 'text-right num' }, formatEUR(item.aportado)),
-                    h('td', { className: `text-right num ${item.ganado >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } }, formatSignedEUR(item.ganado)),
-                    h('td', { className: 'text-right num' }, formatPct(item.rentabilidadPct)),
-                    h('td', { className: 'text-right num text-muted' }, item.rentMediaPct != null ? formatPct(item.rentMediaPct) : '—'),
+                    h('td', { 'data-label': 'Fondo', style: { fontWeight: '600' } }, item.fundName),
+                    h('td', { 'data-label': 'Año', className: 'num', style: { fontWeight: '700' } }, item.year),
+                    h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(item.aportado)),
+                    h('td', { 'data-label': 'Ganado', className: `text-right num ${item.ganado >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } }, formatSignedEUR(item.ganado)),
+                    h('td', { 'data-label': 'Rentabilidad', className: 'text-right num' }, formatPct(item.rentabilidadPct)),
+                    h('td', { 'data-label': 'Media', className: 'text-right num text-muted' }, item.rentMediaPct != null ? formatPct(item.rentMediaPct) : '—'),
                     h(
                       'td',
-                      { className: 'text-right' },
+                      { 'data-label': 'Acciones', className: 'text-right' },
                       h(
                         'button',
                         {
@@ -1762,7 +2052,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
     h(
       'div',
       { className: 'card' },
-      h('h4', { style: { margin: '0 0 12px', fontSize: '14px' } }, editingId ? 'Editar Registro Anual' : 'Añadir / Actualizar Registro Anual'),
+      h('h4', { style: { margin: '0 0 12px', fontSize: '14px' } }, editingId ? 'Editar Registro Anual' : 'Añadir Registro Anual'),
       h(
         'form',
         {
@@ -1773,7 +2063,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
         h('div', { className: 'field' }, h('label', null, 'Año'), h('input', { type: 'number', className: 'input num', value: year, onChange: (e) => setYear(e.target.value), required: true })),
         h('div', { className: 'field' }, h('label', null, 'Aportado (€)'), h('input', { type: 'text', className: 'input num', value: aportado, onChange: (e) => setAportado(e.target.value), required: true })),
         h('div', { className: 'field' }, h('label', null, 'Ganado (€)'), h('input', { type: 'text', className: 'input num', value: ganado, onChange: (e) => setGanado(e.target.value), required: true })),
-        h('div', { className: 'field' }, h('label', null, 'Rentabilidad (%)'), h('input', { type: 'text', className: 'input num', placeholder: 'Auto si vacío', value: rentPct, onChange: (e) => setRentPct(e.target.value) })),
+        h('div', { className: 'field' }, h('label', null, 'Rentabilidad (%)'), h('input', { type: 'text', className: 'input num', placeholder: 'Auto', value: rentPct, onChange: (e) => setRentPct(e.target.value) })),
         h('button', { type: 'submit', className: 'btn btn-primary' }, editingId ? 'Actualizar' : '+ Guardar Año')
       )
     )

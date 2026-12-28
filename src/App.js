@@ -14,13 +14,13 @@ import { BudgetView } from './components/BudgetView.js';
 import { InvestmentsView } from './components/InvestmentsView.js';
 import { ExpenseAnalyticsView } from './components/ExpenseAnalyticsView.js';
 import { BackupView } from './components/BackupModal.js';
-import { formatEUR, formatDateES } from './domain/formatters.js';
+import { formatEUR, formatDateES, setPrivacyMask } from './domain/formatters.js';
 
 const NAV_ITEMS = [
-  { id: 'budget', label: 'Control 50/30/20', shortLabel: '50/30/20', icon: '◐' },
+  { id: 'budget', label: 'Presupuesto 50/30/20', shortLabel: '50/30/20', icon: '◐' },
   { id: 'investments', label: 'Cartera de Fondos', shortLabel: 'Inversión', icon: '📈' },
-  { id: 'analytics', label: 'Crecidas de Gastos', shortLabel: 'Gráficas', icon: '📊' },
-  { id: 'backup', label: '📱 iPhone / Datos', shortLabel: 'iPhone', icon: '📱' },
+  { id: 'analytics', label: 'Análisis y Calendario', shortLabel: 'Análisis', icon: '📊' },
+  { id: 'backup', label: 'iPhone / Datos', shortLabel: 'iPhone', icon: '📱' },
 ];
 
 export function App() {
@@ -69,10 +69,19 @@ export function App() {
   }
 
   const isDark = (state.settings.theme || 'dark') === 'dark';
+  const isPrivacy = Boolean(state.settings.privacyMode);
+  setPrivacyMask(isPrivacy);
+
   const toggleTheme = () => {
     const nextTheme = isDark ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', nextTheme);
     saveSetting('theme', nextTheme);
+  };
+
+  const togglePrivacy = () => {
+    const nextPriv = !isPrivacy;
+    setPrivacyMask(nextPriv);
+    saveSetting('privacyMode', nextPriv);
   };
 
   const handleAcceptInvToBudget = async () => {
@@ -145,6 +154,17 @@ export function App() {
           { className: `badge ${autoSave.mode === 'offline-queued' ? 'badge-warn' : 'badge-good'} num` },
           hasCloud ? (autoSave.mode === 'offline-queued' ? '● Offline' : '☁ Sync') : '● Local'
         ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-sm',
+            onClick: togglePrivacy,
+            title: isPrivacy ? 'Mostrar importes' : 'Modo privacidad (ocultar €)',
+            style: isPrivacy ? { background: 'rgba(45, 204, 205, 0.28)', color: '#2dcccd' } : undefined,
+          },
+          isPrivacy ? '🙈' : '👁'
+        ),
         h('button', { type: 'button', className: 'btn btn-sm', onClick: toggleTheme }, isDark ? '☀' : '🌙')
       )
     ),
@@ -205,9 +225,26 @@ export function App() {
             : null
         ),
         h(
-          'button',
-          { type: 'button', className: 'btn', style: { width: '100%' }, onClick: toggleTheme },
-          isDark ? '☀ Cambiar a Modo Claro' : '🌙 Cambiar a Modo Oscuro'
+          'div',
+          { style: { display: 'flex', gap: '6px' } },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn',
+              style: {
+                flex: 1,
+                ...(isPrivacy ? { borderColor: '#2dcccd', color: '#2dcccd' } : {}),
+              },
+              onClick: togglePrivacy,
+            },
+            isPrivacy ? '🙈 Mostrar €' : '👁 Privacidad'
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'btn', style: { flex: 1 }, onClick: toggleTheme },
+            isDark ? '☀ Claro' : '🌙 Oscuro'
+          )
         )
       )
     ),

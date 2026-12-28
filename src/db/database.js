@@ -18,6 +18,7 @@ const DB_VERSION = 1;
 
 export const DEFAULT_SETTINGS = {
   theme: 'dark',
+  privacyMode: false,
   targets: {
     needs: 50,
     wants: 30,
@@ -26,6 +27,17 @@ export const DEFAULT_SETTINGS = {
   },
   initialLiquidSavings: 0,
   cashBalanceAdjustment: 0,
+  emergencyFundGoal: 2000,
+  quickShortcuts: [
+    { id: 'qs_desayuno', label: '☕ Desayuno', kind: 'expense', block: 'wants', categoryId: 'cat_ocio', concept: 'DESAYUNO', defaultAmount: '' },
+    { id: 'qs_gasolina', label: '⛽ Gasolina', kind: 'expense', block: 'needs', categoryId: 'cat_transporte', concept: 'GASOLINA', defaultAmount: '' },
+    { id: 'qs_super', label: '🛒 Súper', kind: 'expense', block: 'needs', categoryId: 'cat_alimentacion', concept: 'SUPERMERCADO', defaultAmount: '' },
+    { id: 'qs_farmacia', label: '💊 Farmacia', kind: 'expense', block: 'needs', categoryId: 'cat_salud', concept: 'MEDICAMENTOS', defaultAmount: '' },
+  ],
+  recurringTemplates: [
+    { id: 'rec_netflix', concept: 'NETFLIX', kind: 'expense', block: 'wants', categoryId: 'cat_suscripciones', amount: 14.99, dayOfMonth: 21 },
+    { id: 'rec_gemini', concept: 'IA GEMINI', kind: 'expense', block: 'wants', categoryId: 'cat_suscripciones', amount: 5.49, dayOfMonth: 11 },
+  ],
   lastBackupAt: null,
   settingsUpdatedAt: 0,
   deletedRecords: {},
@@ -437,9 +449,10 @@ export async function saveCategory(cat) {
     id: cat.id || uid('cat'),
     name: cat.name.trim(),
     block: cat.block,
-    color: cat.color || '#3b82f6',
+    color: cat.color || '#1464a5',
     order: cat.order ?? now,
     active: cat.active !== false,
+    monthlyLimit: Number(cat.monthlyLimit) > 0 ? Number(cat.monthlyLimit) : null,
     updatedAt: now,
   };
   await txRun('categories', 'readwrite', (s) => s.categories.put(record));
@@ -495,9 +508,13 @@ export async function saveFund(fund) {
     id: fund.id || uid('fund'),
     name: fund.name.trim(),
     isin: (fund.isin || '').trim().toUpperCase(),
-    color: fund.color || '#3b82f6',
+    color: fund.color || '#1464a5',
     order: fund.order ?? now,
     active: fund.active !== false,
+    targetWeightPct:
+      fund.targetWeightPct !== undefined && fund.targetWeightPct !== null && fund.targetWeightPct !== ''
+        ? Number(fund.targetWeightPct)
+        : null,
     createdAt: fund.createdAt || now,
     updatedAt: now,
   };

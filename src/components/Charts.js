@@ -89,9 +89,9 @@ export function PortfolioEvolutionChart({ timeline, mode = 'eur' }) {
   const labelStep = Math.max(1, Math.ceil(timeline.length / 7));
   const hovered = hoverIdx !== null && timeline[hoverIdx] ? timeline[hoverIdx] : null;
 
-  const handleMouseMove = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * W;
+  const updateIdxFromClientX = (svgEl, clientX) => {
+    const rect = svgEl.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * W;
     if (timeline.length === 1) {
       setHoverIdx(0);
       return;
@@ -100,7 +100,14 @@ export function PortfolioEvolutionChart({ timeline, mode = 'eur' }) {
     setHoverIdx(Math.round(ratio * (timeline.length - 1)));
   };
 
-  const primaryColor = isPctMode ? '#10b981' : '#2563eb';
+  const handleMouseMove = (e) => updateIdxFromClientX(e.currentTarget, e.clientX);
+  const handleTouchMove = (e) => {
+    if (e.touches && e.touches[0]) {
+      updateIdxFromClientX(e.currentTarget, e.touches[0].clientX);
+    }
+  };
+
+  const primaryColor = isPctMode ? 'var(--good)' : 'var(--accent)';
 
   return h(
     'div',
@@ -111,6 +118,8 @@ export function PortfolioEvolutionChart({ timeline, mode = 'eur' }) {
         viewBox: `0 0 ${W} ${H}`,
         className: 'chart-svg',
         onMouseMove: handleMouseMove,
+        onTouchStart: handleTouchMove,
+        onTouchMove: handleTouchMove,
         onMouseLeave: () => setHoverIdx(null),
       },
       h(
@@ -355,6 +364,7 @@ function renderContributionMarker({ key, cx, cy, plotBottomY, color, amount, pad
  */
 export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
   const [hoverIdx, setHoverIdx] = useState(null);
+  const [showAvgCostLine, setShowAvgCostLine] = useState(true);
 
   if (!timeline || timeline.length === 0) {
     return h('div', { className: 'empty-state' }, 'Sin datos de snapshots todavía.');
@@ -371,15 +381,22 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
   const xAt = (i) =>
     timeline.length === 1 ? padL + plotW / 2 : padL + (i / (timeline.length - 1)) * plotW;
 
-  const handleMouseMove = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * W;
+  const updateIdxFromClientX = (svgEl, clientX) => {
+    const rect = svgEl.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * W;
     if (timeline.length === 1) {
       setHoverIdx(0);
       return;
     }
     const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
     setHoverIdx(Math.round(ratio * (timeline.length - 1)));
+  };
+
+  const handleMouseMove = (e) => updateIdxFromClientX(e.currentTarget, e.clientX);
+  const handleTouchMove = (e) => {
+    if (e.touches && e.touches[0]) {
+      updateIdxFromClientX(e.currentTarget, e.touches[0].clientX);
+    }
   };
 
   const labelStep = Math.max(1, Math.ceil(timeline.length / 7));
@@ -427,6 +444,8 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
           viewBox: `0 0 ${W} ${H}`,
           className: 'chart-svg',
           onMouseMove: handleMouseMove,
+          onTouchStart: handleTouchMove,
+          onTouchMove: handleTouchMove,
           onMouseLeave: () => setHoverIdx(null),
         },
         ticks.map((tk) =>
@@ -640,12 +659,15 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
 
   const latestFundPt = fPoints[fPoints.length - 1];
   const fundEntries = fPoints.filter((p) => Math.abs(p.nuevaAportacionEUR) > 0.01);
+  const avgCostVal = latestFundPt.precioMedioCompra || 0;
+  const peakNavVal = Math.max(...fPoints.map((p) => p.maxValor || p.valor));
 
   const topH = 165;
   const botTop = 204;
   const botH = 52;
 
   const navVals = fPoints.map((p) => p.valor);
+  if (showAvgCostLine && avgCostVal > 0) navVals.push(avgCostVal);
   const navTicks = computeNiceTicks(Math.min(...navVals) * 0.994, Math.max(...navVals) * 1.006, 4);
   const yNav = (v) => padT + topH - ((v - navTicks.min) / Math.max(1e-6, navTicks.max - navTicks.min)) * topH;
 
@@ -658,12 +680,74 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
   return h(
     'div',
     { className: 'chart-container' },
+    // 4.2 Average Buy Price & Drawdown Summary Strip
+    h(
+      'div',
+      {
+        className: 'num',
+        style: {
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          padding: '8px 11px',
+          marginBottom: '10px',
+          borderRadius: '8px',
+          background: 'var(--bg-elevated)',
+          border: '1px solid var(--border-color)',
+          fontSize: '12px',
+        },
+      },
+      h(
+        'div',
+        { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' } },
+        h(
+          'span',
+          null,
+          'Precio medio compra: ',
+          h('strong', null, formatNAV(avgCostVal)),
+          ' ',
+          h(
+            'span',
+            { className: latestFundPt.vsPrecioMedioPct >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '700' } },
+            `(${formatSignedPct(latestFundPt.vsPrecioMedioPct)})`
+          )
+        ),
+        h(
+          'span',
+          null,
+          'Desde máx. (',
+          formatNAV(peakNavVal),
+          '): ',
+          h(
+            'strong',
+            { className: latestFundPt.drawdownPct < -0.05 ? 'text-danger' : 'text-good' },
+            latestFundPt.drawdownPct < -0.05 ? formatSignedPct(latestFundPt.drawdownPct) : 'En máximos (0,00 %)'
+          )
+        )
+      ),
+      avgCostVal > 0
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-sm',
+              style: { padding: '3px 9px', fontSize: '11.5px' },
+              onClick: () => setShowAvgCostLine(!showAvgCostLine),
+            },
+            showAvgCostLine ? '✓ Línea precio medio' : '+ Ver precio medio en curva'
+          )
+        : null
+    ),
     h(
       'svg',
       {
         viewBox: `0 0 ${W} ${H}`,
         className: 'chart-svg',
         onMouseMove: handleMouseMove,
+        onTouchStart: handleTouchMove,
+        onTouchMove: handleTouchMove,
         onMouseLeave: () => setHoverIdx(null),
       },
       navTicks.ticks.map((tk) =>
@@ -685,6 +769,33 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
           )
         )
       ),
+      showAvgCostLine && avgCostVal > 0
+        ? h(
+            'g',
+            null,
+            h('line', {
+              x1: padL,
+              x2: W - padR,
+              y1: yNav(avgCostVal),
+              y2: yNav(avgCostVal),
+              stroke: 'var(--aqua)',
+              'stroke-width': '1.6',
+              'stroke-dasharray': '6 4',
+            }),
+            h(
+              'text',
+              {
+                x: W - padR,
+                y: yNav(avgCostVal) - 4,
+                'text-anchor': 'end',
+                fill: 'var(--aqua)',
+                'font-size': '10',
+                'font-weight': '700',
+              },
+              `Precio medio: ${formatNAV(avgCostVal)}`
+            )
+          )
+        : null,
       fPoints.length > 1
         ? h('polyline', {
             fill: 'none',
@@ -781,6 +892,25 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
           },
           h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, `${targetFund.name} (${formatDateES(hoveredPt.date)})`),
           h('div', null, 'Valor liquidativo: ', h('strong', null, formatNAV(hoveredPt.valor))),
+          hoveredPt.precioMedioCompra > 0
+            ? h(
+                'div',
+                null,
+                'Precio medio compra: ',
+                h('strong', null, formatNAV(hoveredPt.precioMedioCompra)),
+                ` (${formatSignedPct(hoveredPt.vsPrecioMedioPct)})`
+              )
+            : null,
+          h(
+            'div',
+            null,
+            'Desde máx. histórico: ',
+            h(
+              'strong',
+              { className: hoveredPt.drawdownPct < -0.05 ? 'text-danger' : 'text-good' },
+              hoveredPt.drawdownPct < -0.05 ? formatSignedPct(hoveredPt.drawdownPct) : '0,00 % (Máximo)'
+            )
+          ),
           h('div', null, 'Valor posición: ', h('strong', null, formatEUR(hoveredPt.total))),
           h(
             'div',
@@ -949,7 +1079,7 @@ export function PortfolioDonutChart({ latestSnapshot }) {
     ),
     h(
       'div',
-      { style: { flex: 1, minWidth: '210px', display: 'flex', flexDirection: 'column', gap: '9px' } },
+      { style: { flex: '1 1 200px', minWidth: 0, width: '100%', display: 'flex', flexDirection: 'column', gap: '9px' } },
       items.map((it) =>
         h(
           'div',
@@ -1094,6 +1224,7 @@ export function ExpenseTrendChart({ series, averageMonthlySpending }) {
           {
             key: `col_${s.ym}`,
             onMouseEnter: () => setHoverIdx(i),
+            onClick: () => setHoverIdx(hoverIdx === i ? null : i),
             style: { cursor: 'pointer' },
           },
           h('rect', {
@@ -1249,8 +1380,8 @@ export function ExpenseStackedChart({ series, categories, mode = 'blocks' }) {
   let layers = [];
   if (mode === 'blocks') {
     layers = [
-      { key: 'needs', label: 'Necesidades', color: '#3b82f6', getVal: (s) => s.needs },
-      { key: 'wants', label: 'No necesidades / Deseos', color: '#f59e0b', getVal: (s) => s.wants },
+      { key: 'needs', label: 'Necesidades', color: '#1464a5', getVal: (s) => s.needs },
+      { key: 'wants', label: 'No necesidades / Deseos', color: '#e57a24', getVal: (s) => s.wants },
     ];
   } else {
     const activeCats = categories.filter(
@@ -1302,6 +1433,7 @@ export function ExpenseStackedChart({ series, categories, mode = 'blocks' }) {
           {
             key: `sb_${s.ym}`,
             onMouseEnter: () => setHoverIdx(i),
+            onClick: () => setHoverIdx(hoverIdx === i ? null : i),
             style: { cursor: 'pointer' },
           },
           h('rect', {

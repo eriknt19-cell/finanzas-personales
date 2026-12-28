@@ -1,7 +1,7 @@
-// Module A & C Financial Engine: 50/30/20 (4 Separate Blocks), Net Reimbursements,
-// Emergency Savings Coverage, and Period-over-Period Expense Rise/Fall Analytics
+// Module A & C Financial Engine: 50/30/20 (4 Separate Blocks), Global Net Worth & Emergency Goal,
+// Daily Spendable Pace, Subcategory Monthly Limits, Monthly Visual Calendar & Annual Savings Rate
 
-import { round2, formatMonthYearES, formatShortMonthES } from './formatters.js';
+import { round2, formatMonthYearES, formatShortMonthES, todayISO } from './formatters.js';
 
 export const BLOCK_META = {
   needs: {
@@ -9,32 +9,32 @@ export const BLOCK_META = {
     label: 'Necesidades',
     shortLabel: 'Necesidades',
     isConsumption: true,
-    color: '#3b82f6',
-    description: 'Vivienda, facturas básicas, supermercado, transporte esencial, salud.',
+    color: '#1464a5',
+    description: 'Vivienda, facturas básicas, supermercado, transporte, salud.',
   },
   wants: {
     key: 'wants',
     label: 'No necesidades / Deseos',
     shortLabel: 'Deseos',
     isConsumption: true,
-    color: '#f59e0b',
-    description: 'Ocio, restaurantes, viajes, suscripciones, compras no esenciales.',
+    color: '#e57a24',
+    description: 'Ocio, restaurantes, viajes, suscripciones, compras.',
   },
   savings: {
     key: 'savings',
     label: 'Ahorro líquido',
     shortLabel: 'Ahorro líquido',
     isConsumption: false,
-    color: '#10b981',
-    description: 'Colchón de seguridad, efectivo y cuentas remuneradas sin volatilidad.',
+    color: '#028484',
+    description: 'Fondo de emergencia, efectivo y cuenta remunerada.',
   },
   investment: {
     key: 'investment',
     label: 'Inversión',
     shortLabel: 'Inversión',
     isConsumption: false,
-    color: '#8b5cf6',
-    description: 'Aportaciones a tu cartera de fondos indexados y activos a largo plazo.',
+    color: '#5b4cc4',
+    description: 'Aportaciones a cartera de fondos indexados y activos.',
   },
 };
 
@@ -47,6 +47,7 @@ export function getPeriodBounds(filter) {
       start: `${year}-${mm}-01`,
       end: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
       label: formatMonthYearES(`${year}-${mm}`),
+      monthsCount: 1,
     };
   }
   if (mode === 'quarter') {
@@ -57,12 +58,14 @@ export function getPeriodBounds(filter) {
       start: `${year}-${String(startMonth).padStart(2, '0')}-01`,
       end: `${year}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
       label: `${quarter}º Trimestre ${year}`,
+      monthsCount: 3,
     };
   }
   return {
     start: `${year}-01-01`,
     end: `${year}-12-31`,
     label: `Año ${year}`,
+    monthsCount: 12,
   };
 }
 
@@ -93,12 +96,8 @@ export function computeLiquidSavingsBalance(transactions, initialBalance = 0, up
 /**
  * Computes complete real-world available cash balance:
  * - totalAvailable = Fondo de emergencia + Lo que puedes gastar
- *   (= cashBalanceAdjustment + Ingresos - Gastos netos totales - Aportaciones a Inversión)
  * - emergencyFund = initialLiquidSavings + Aportaciones a Ahorro líquido - Retiradas - Gastos cubiertos c/ ahorro
- * - spendableBalance = totalAvailable - emergencyFund (Lo que puedes gastar sin tocar el fondo de emergencia)
- *
- * Moving money to 'savings' (Fondo de emergencia) shifts money from spendableBalance to emergencyFund
- * without reducing totalAvailable.
+ * - spendableBalance = totalAvailable - emergencyFund
  */
 export function computeLiquidBalances(transactions, settings = {}, upToDate = '9999-12-31') {
   const cashAdj = Number(settings.cashBalanceAdjustment) || 0;
@@ -143,24 +142,112 @@ export function computeLiquidBalances(transactions, settings = {}, upToDate = '9
 }
 
 /**
- * Computes strict 50/30/20 metrics for a given period:
- * - Reimbursements ('reimbursement') subtract directly from their expense subcategory/block
- *   so neither income nor gross consumption are artificially inflated.
- * - Expenses marked `coveredBySavings` deduct from the liquid cushion without breaking
- *   the 50/30/20 monthly salary budget (tracked transparently in `extraordinaryCoveredBySavings`).
- * - Transfers to 'savings' and 'investment' NEVER count as consumption expenses,
- *   but DO compute toward 50/30/20 block fulfillment.
+ * BBVA "Posición Global": Net Worth (Liquidez + Fondos), Emergency Fund Goal & Months Covered,
+ * and Daily Spendable Pace (€/día remaining until end of current month).
+ */
+export function computeGlobalPosition(transactions, categories, settings = {}, portfolioLatestTotal = 0) {
+  const liquid = computeLiquidBalances(transactions, settings);
+  const portfolioValue = round2(Number(portfolioLatestTotal) || 0);
+  const netWorth = round2(liquid.totalAvailable + portfolioValue);
+
+  const emergencyGoal =
+    Number(settings.emergencyFundGoal) > 0 ? round2(Number(settings.emergencyFundGoal)) : 2000;
+  const emergencyGoalPct =
+    emergencyGoal > 0
+      ? round2(Math.min(100, Math.max(0, (liquid.emergencyFund / emergencyGoal) * 100)))
+      : 0;
+  const emergencyRemainingGoal = round2(Math.max(0, emergencyGoal - liquid.emergencyFund));
+
+  // Average monthly basic Needs spending across active months
+  const catMap = new Map((categories || []).map((c) => [c.id, c]));
+  const needsByMonth = new Map();
+  for (const tx of transactions) {
+    if (tx.kind !== 'expense' && tx.kind !== 'reimbursement') continue;
+    if (tx.kind === 'expense' && tx.coveredBySavings) continue;
+    const cat = catMap.get(tx.categoryId);
+    const block = tx.block || (cat ? cat.block : 'needs');
+    if (block !== 'needs') continue;
+    const ym = String(tx.date).slice(0, 7);
+    const sign = tx.kind === 'reimbursement' ? -1 : 1;
+    needsByMonth.set(ym, (needsByMonth.get(ym) || 0) + sign * (Number(tx.amount) || 0));
+  }
+  const positiveNeedsMonths = Array.from(needsByMonth.values()).filter((v) => v > 0);
+  const avgMonthlyNeeds =
+    positiveNeedsMonths.length > 0
+      ? round2(positiveNeedsMonths.reduce((a, b) => a + b, 0) / positiveNeedsMonths.length)
+      : 0;
+  const emergencyMonthsCovered =
+    avgMonthlyNeeds > 0 ? round2(Math.max(0, liquid.emergencyFund) / avgMonthlyNeeds) : null;
+
+  // Daily spendable pace (€/día) from today until end of month
+  const now = new Date();
+  const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysRemainingInMonth = Math.max(1, lastDayOfMonth - now.getDate() + 1);
+  const dailyPaceEUR = round2(Math.max(0, liquid.spendableBalance) / daysRemainingInMonth);
+
+  return {
+    liquid,
+    portfolioValue,
+    netWorth,
+    emergencyGoal,
+    emergencyGoalPct,
+    emergencyRemainingGoal,
+    avgMonthlyNeeds,
+    emergencyMonthsCovered,
+    daysRemainingInMonth,
+    dailyPaceEUR,
+  };
+}
+
+/**
+ * Smart Concept Memory for instant autocomplete & automatic Block/Subcategory recognition
+ */
+export function buildConceptMemory(transactions) {
+  const sorted = (transactions || []).slice().sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+
+  const byNormConcept = new Map();
+  const conceptsList = [];
+
+  for (const tx of sorted) {
+    const raw = (tx.concept || '').trim();
+    if (!raw) continue;
+    const norm = raw.toLowerCase();
+    if (!byNormConcept.has(norm)) {
+      byNormConcept.set(norm, {
+        concept: raw,
+        kind: tx.kind,
+        block: tx.block,
+        categoryId: tx.categoryId,
+        incomeType: tx.incomeType,
+        lastAmount: tx.amount,
+      });
+      if (conceptsList.length < 80) {
+        conceptsList.push(raw);
+      }
+    }
+  }
+
+  return { conceptsList, byNormConcept };
+}
+
+/**
+ * Computes strict 50/30/20 metrics for a given period, including subcategory monthly limit alerts.
  */
 export function compute503020Summary(transactions, categories, targets, periodBounds) {
   const periodTxs = filterTransactionsByRange(transactions, periodBounds.start, periodBounds.end);
   const catMap = new Map(categories.map((c) => [c.id, c]));
+  const periodMonths =
+    periodBounds.monthsCount ||
+    Math.max(1, enumerateMonths(periodBounds.start.slice(0, 7), periodBounds.end.slice(0, 7)).length);
 
   let fixedIncome = 0;
   let variableIncome = 0;
   let extraordinaryCoveredBySavings = 0;
   let reimbursementsTotal = 0;
 
-  // Per-category accumulators
   const catStats = new Map();
   for (const c of categories) {
     catStats.set(c.id, {
@@ -238,11 +325,22 @@ export function compute503020Summary(transactions, categories, targets, periodBo
   };
 
   for (const st of catStats.values()) {
-    // Net subcategory amount (reimbursements reduce consumption spending)
     st.gross = round2(st.gross);
     st.reimbursed = round2(st.reimbursed);
     st.extraordinary = round2(st.extraordinary);
     st.net = round2(st.gross - st.reimbursed);
+
+    const rawMonthlyLimit = Number(st.category.monthlyLimit) > 0 ? round2(Number(st.category.monthlyLimit)) : null;
+    st.monthlyLimit = rawMonthlyLimit;
+    st.effectiveLimit = rawMonthlyLimit ? round2(rawMonthlyLimit * periodMonths) : null;
+    st.limitPct = st.effectiveLimit ? round2((st.net / st.effectiveLimit) * 100) : null;
+    st.limitStatus = !st.effectiveLimit
+      ? null
+      : st.net > st.effectiveLimit
+      ? 'over'
+      : st.net >= st.effectiveLimit * 0.8
+      ? 'warn'
+      : 'ok';
 
     const b = st.category.block;
     if (b in blockTotals) {
@@ -270,7 +368,6 @@ export function compute503020Summary(transactions, categories, targets, periodBo
     const targetAmount = round2((totalIncome * targetPct) / 100);
     const actualAmount = cleanBlockTotals[key];
     const actualPct = totalIncome > 0 ? round2((actualAmount / totalIncome) * 100) : 0;
-    // Deviation: Actual - Target
     const deviationEUR = round2(actualAmount - targetAmount);
     const deviationPctPoints = round2(actualPct - targetPct);
     const remainingEUR = round2(targetAmount - actualAmount);
@@ -278,12 +375,10 @@ export function compute503020Summary(transactions, categories, targets, periodBo
     let status = 'neutral';
     if (totalIncome > 0) {
       if (meta.isConsumption) {
-        // For Needs & Wants: staying <= target is healthy!
         if (actualAmount <= targetAmount) status = 'good';
         else if (actualPct <= targetPct + 5) status = 'warn';
         else status = 'over';
       } else {
-        // For Savings & Investment: reaching >= target is healthy!
         if (actualAmount >= targetAmount && targetAmount > 0) status = 'good';
         else if (actualAmount >= targetAmount * 0.7) status = 'warn';
         else status = 'short';
@@ -349,14 +444,13 @@ export function compute503020Summary(transactions, categories, targets, periodBo
  */
 export function computeExpenseTrends(transactions, categories, options = {}) {
   const {
-    startMonth, // YYYY-MM
-    endMonth,   // YYYY-MM
+    startMonth,
+    endMonth,
     includeSavingsCovered = false,
   } = options;
 
   const catMap = new Map(categories.map((c) => [c.id, c]));
 
-  // Determine month keys range
   const txMonths = [];
   for (const tx of transactions) {
     if (tx.kind === 'expense' || tx.kind === 'reimbursement' || tx.kind === 'income') {
@@ -396,7 +490,6 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
       continue;
     }
 
-    // Strictly ignore transfers to Ahorro líquido or Inversión!
     if (tx.kind !== 'expense' && tx.kind !== 'reimbursement') continue;
     if (tx.kind === 'expense' && tx.coveredBySavings && !includeSavingsCovered) continue;
 
@@ -436,13 +529,11 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
     };
   });
 
-  // Compute period average across months that have activity (or all months if none)
   const activeMonths = series.filter((s) => s.total > 0);
   const meanDivisor = activeMonths.length > 0 ? activeMonths.length : Math.max(1, series.length);
   const totalPeriodSpending = round2(series.reduce((acc, s) => acc + s.total, 0));
   const averageMonthlySpending = round2(totalPeriodSpending / meanDivisor);
 
-  // Enrich series with MoM variation, deviation vs mean, top driver subcategory, and peak flag
   for (let i = 0; i < series.length; i++) {
     const cur = series[i];
     const prev = i > 0 ? series[i - 1] : null;
@@ -455,10 +546,8 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
         ? round2(((cur.total - averageMonthlySpending) / averageMonthlySpending) * 100)
         : 0;
 
-    // Peak detection: > 18% above period mean and at least > 0
     cur.isPeak = averageMonthlySpending > 0 && cur.total > averageMonthlySpending * 1.18;
 
-    // Find top subcategory contributor or biggest MoM mover
     let topMover = null;
     if (prev) {
       const allCids = new Set([...Object.keys(cur.byCat), ...Object.keys(prev.byCat)]);
@@ -477,7 +566,6 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
     cur.topMover = topMover;
   }
 
-  // Subcategory ranking & spike detection across the selected range
   const consumptionCategories = categories.filter((c) => c.block === 'needs' || c.block === 'wants');
   const subcategoryTrends = consumptionCategories
     .map((cat) => {
@@ -523,6 +611,219 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
     activeMonthsCount: activeMonths.length,
     subcategoryTrends,
     peakMonths,
+  };
+}
+
+/**
+ * 6.2 Monthly Visual Calendar: Daily net consumption spending, 0 € zero-spend days & streak
+ */
+export function computeMonthlyCalendar(transactions, categories, year, month, includeSavingsCovered = false) {
+  const mm = String(month).padStart(2, '0');
+  const ymPrefix = `${year}-${mm}`;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const firstDowJS = new Date(year, month - 1, 1).getDay();
+  const leadingBlanks = (firstDowJS + 6) % 7; // Monday = 0 ... Sunday = 6
+  const today = todayISO();
+  const catMap = new Map((categories || []).map((c) => [c.id, c]));
+
+  const txsByDay = new Map();
+  for (const tx of transactions) {
+    if (!tx.date || !tx.date.startsWith(ymPrefix)) continue;
+    if (!txsByDay.has(tx.date)) txsByDay.set(tx.date, []);
+    txsByDay.get(tx.date).push(tx);
+  }
+
+  const days = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dd = String(d).padStart(2, '0');
+    const dateISO = `${ymPrefix}-${dd}`;
+    const dayTxs = txsByDay.get(dateISO) || [];
+
+    let rawConsumption = 0;
+    let incomeTotal = 0;
+    let allocationTotal = 0;
+
+    for (const tx of dayTxs) {
+      const amt = Number(tx.amount) || 0;
+      if (tx.kind === 'income') {
+        incomeTotal += amt;
+      } else if (tx.kind === 'allocation') {
+        allocationTotal += amt;
+      } else if (tx.kind === 'expense') {
+        if (tx.coveredBySavings && !includeSavingsCovered) continue;
+        const cat = catMap.get(tx.categoryId);
+        const block = tx.block || (cat ? cat.block : 'needs');
+        if (block === 'needs' || block === 'wants') rawConsumption += amt;
+      } else if (tx.kind === 'reimbursement') {
+        const cat = catMap.get(tx.categoryId);
+        const block = tx.block || (cat ? cat.block : 'needs');
+        if (block === 'needs' || block === 'wants') rawConsumption -= amt;
+      }
+    }
+
+    const netSpend = Math.max(0, round2(rawConsumption));
+    const isElapsed = dateISO <= today;
+    const isZeroSpend = isElapsed && netSpend <= 0.005;
+
+    days.push({
+      day: d,
+      dateISO,
+      isToday: dateISO === today,
+      isElapsed,
+      netSpend,
+      rawConsumption: round2(rawConsumption),
+      incomeTotal: round2(incomeTotal),
+      allocationTotal: round2(allocationTotal),
+      isZeroSpend,
+      isHighSpend: false,
+      transactions: dayTxs,
+    });
+  }
+
+  const elapsedDays = days.filter((d) => d.isElapsed);
+  const totalMonthSpend = round2(days.reduce((acc, d) => acc + d.netSpend, 0));
+  const avgDailySpend = elapsedDays.length > 0 ? round2(totalMonthSpend / elapsedDays.length) : 0;
+  const highThreshold = Math.max(35, avgDailySpend * 1.75);
+
+  let zeroSpendDaysCount = 0;
+  let bestZeroStreak = 0;
+  let runningStreak = 0;
+
+  for (const d of days) {
+    if (avgDailySpend > 0 && d.netSpend > highThreshold) {
+      d.isHighSpend = true;
+    }
+    if (!d.isElapsed) continue;
+    if (d.isZeroSpend) {
+      zeroSpendDaysCount += 1;
+      runningStreak += 1;
+      if (runningStreak > bestZeroStreak) bestZeroStreak = runningStreak;
+    } else {
+      runningStreak = 0;
+    }
+  }
+
+  return {
+    year,
+    month,
+    ym: ymPrefix,
+    label: formatMonthYearES(ymPrefix),
+    leadingBlanks,
+    days,
+    totalMonthSpend,
+    elapsedDaysCount: elapsedDays.length,
+    zeroSpendDaysCount,
+    bestZeroStreak,
+    avgDailySpend,
+  };
+}
+
+/**
+ * 6.3 Annual Summary & Monthly Savings Rate (%) Comparison
+ */
+export function computeAnnualSavingsSummary(transactions, categories, year, includeSavingsCovered = false) {
+  const catMap = new Map((categories || []).map((c) => [c.id, c]));
+  const months = [];
+
+  for (let m = 1; m <= 12; m++) {
+    const ym = `${year}-${String(m).padStart(2, '0')}`;
+    months.push({
+      month: m,
+      ym,
+      label: formatShortMonthES(ym),
+      fullLabel: formatMonthYearES(ym),
+      income: 0,
+      needs: 0,
+      wants: 0,
+      consumption: 0,
+      savingsAllocated: 0,
+      investmentAllocated: 0,
+      futureAllocated: 0,
+      netSaved: 0,
+      savingsRatePct: null,
+      hasActivity: false,
+    });
+  }
+
+  for (const tx of transactions) {
+    if (!tx.date || Number(tx.date.slice(0, 4)) !== Number(year)) continue;
+    const mIdx = Number(tx.date.slice(5, 7)) - 1;
+    const bucket = months[mIdx];
+    if (!bucket) continue;
+    const amt = Number(tx.amount) || 0;
+
+    if (tx.kind === 'income') {
+      bucket.income += amt;
+    } else if (tx.kind === 'allocation') {
+      if (tx.block === 'investment') bucket.investmentAllocated += amt;
+      else if (tx.block === 'savings') bucket.savingsAllocated += amt;
+    } else if (tx.kind === 'expense') {
+      if (tx.coveredBySavings && !includeSavingsCovered) continue;
+      const cat = catMap.get(tx.categoryId);
+      const block = tx.block || (cat ? cat.block : 'needs');
+      if (block === 'needs') bucket.needs += amt;
+      else if (block === 'wants') bucket.wants += amt;
+    } else if (tx.kind === 'reimbursement') {
+      const cat = catMap.get(tx.categoryId);
+      const block = tx.block || (cat ? cat.block : 'needs');
+      if (block === 'needs') bucket.needs -= amt;
+      else if (block === 'wants') bucket.wants -= amt;
+    }
+  }
+
+  let totalIncome = 0;
+  let totalNeeds = 0;
+  let totalWants = 0;
+  let totalConsumption = 0;
+  let totalSavingsAllocated = 0;
+  let totalInvestmentAllocated = 0;
+  let activeMonthsCount = 0;
+
+  for (const b of months) {
+    b.income = round2(b.income);
+    b.needs = Math.max(0, round2(b.needs));
+    b.wants = Math.max(0, round2(b.wants));
+    b.consumption = round2(b.needs + b.wants);
+    b.savingsAllocated = round2(b.savingsAllocated);
+    b.investmentAllocated = round2(b.investmentAllocated);
+    b.futureAllocated = round2(b.savingsAllocated + b.investmentAllocated);
+    b.netSaved = round2(b.income - b.consumption);
+    b.savingsRatePct = b.income > 0 ? round2(((b.income - b.consumption) / b.income) * 100) : null;
+    b.hasActivity = b.income > 0 || b.consumption > 0 || b.futureAllocated > 0;
+
+    if (b.hasActivity) activeMonthsCount += 1;
+    totalIncome += b.income;
+    totalNeeds += b.needs;
+    totalWants += b.wants;
+    totalConsumption += b.consumption;
+    totalSavingsAllocated += b.savingsAllocated;
+    totalInvestmentAllocated += b.investmentAllocated;
+  }
+
+  totalIncome = round2(totalIncome);
+  totalNeeds = round2(totalNeeds);
+  totalWants = round2(totalWants);
+  totalConsumption = round2(totalConsumption);
+  totalSavingsAllocated = round2(totalSavingsAllocated);
+  totalInvestmentAllocated = round2(totalInvestmentAllocated);
+  const totalFutureAllocated = round2(totalSavingsAllocated + totalInvestmentAllocated);
+  const totalNetSaved = round2(totalIncome - totalConsumption);
+  const annualSavingsRatePct =
+    totalIncome > 0 ? round2(((totalIncome - totalConsumption) / totalIncome) * 100) : 0;
+
+  return {
+    year,
+    months,
+    activeMonthsCount,
+    totalIncome,
+    totalNeeds,
+    totalWants,
+    totalConsumption,
+    totalSavingsAllocated,
+    totalInvestmentAllocated,
+    totalFutureAllocated,
+    totalNetSaved,
+    annualSavingsRatePct,
   };
 }
 

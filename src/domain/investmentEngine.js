@@ -1,6 +1,7 @@
 // Module B Investment Analytics Engine:
 // Homogeneous Recalculation from Raw Inputs (VALOR, APORTADO, PARTICIPACIONES, TOTAL),
-// Total Return %, Annualized Return % (XIRR / TIR & TWR), and Market vs Contribution Decomposition
+// Total Return %, Annualized Return % (XIRR / TIR & TWR), Market vs Contribution Decomposition,
+// Average Buy Price & Peak Drawdown (4.2), and Buy-Only DCA Rebalance Calculator (4.1)
 
 import { round2, round4 } from './formatters.js';
 
@@ -15,9 +16,6 @@ function daysBetweenISO(startISO, endISO) {
 
 /**
  * Robust XIRR (Annualized Money-Weighted Internal Rate of Return / TIR Anualizada) solver.
- * Uses bracketed bisection + Newton-Raphson refinement so it never diverges.
- * cashflows: Array<{ date: 'YYYY-MM-DD', amount: number }> (contributions < 0, terminal value > 0)
- * Returns annualized percentage (e.g. 10.84 for +10,84% TAE) or null if insufficient time span.
  */
 export function computeXIRR(cashflows) {
   if (!Array.isArray(cashflows) || cashflows.length < 2) return null;
@@ -51,7 +49,7 @@ export function computeXIRR(cashflows) {
   };
 
   let low = -0.95;
-  let high = 5.0; // +500% / yr upper bracket
+  let high = 5.0;
   let fLow = npv(low);
   let fHigh = npv(high);
 
@@ -65,7 +63,7 @@ export function computeXIRR(cashflows) {
   for (let iter = 0; iter < 70; iter++) {
     mid = (low + high) / 2;
     const fMid = npv(mid);
-    if (Math.abs(fMid) < 1e-7 || (high - low) < 1e-7) break;
+    if (Math.abs(fMid) < 1e-7 || high - low < 1e-7) break;
     if (fLow * fMid <= 0) {
       high = mid;
       fHigh = fMid;
@@ -78,10 +76,6 @@ export function computeXIRR(cashflows) {
   return round2(mid * 100);
 }
 
-/**
- * Builds cashflows for XIRR combining pre-snapshot annualSummaries (e.g. 2024, 2025)
- * with exact dated snapshot contribution deltas + current terminal valuation.
- */
 function buildEntityCashflows(entityPoints, priorAnnualRecords, latestDate) {
   if (!entityPoints || entityPoints.length === 0) return [];
   const firstPt = entityPoints[0];
@@ -102,7 +96,6 @@ function buildEntityCashflows(entityPoints, priorAnnualRecords, latestDate) {
     }
     const remainingBeforeFirstSnap = round2(firstPt.aportado - priorSum);
     if (remainingBeforeFirstSnap > 0.01) {
-      // Midpoint between Jan 1 of firstYear and firstPt.date
       const jan1 = `${firstYear}-01-01`;
       const halfDays = Math.max(1, Math.round(daysBetweenISO(jan1, firstPt.date) / 2));
       const midMs = isoToUTCDate(jan1) + halfDays * 86400000;
@@ -110,19 +103,16 @@ function buildEntityCashflows(entityPoints, priorAnnualRecords, latestDate) {
       const midISO = `${md.getUTCFullYear()}-${String(md.getUTCMonth() + 1).padStart(2, '0')}-${String(md.getUTCDate()).padStart(2, '0')}`;
       flows.push({ date: midISO, amount: -remainingBeforeFirstSnap });
     } else if (remainingBeforeFirstSnap < -0.01 && flows.length > 0) {
-      // Scale prior flows proportionally if historical table slightly exceeds firstPt.aportado
       const scale = firstPt.aportado / priorSum;
       for (const fl of flows) fl.amount = round2(fl.amount * scale);
     }
   } else {
-    // No multi-year L:O summary available: measure annualized MWRR from first snapshot valuation
     flows.push({
       date: firstPt.date,
       amount: -round2(firstPt.total > 0 ? firstPt.total : firstPt.aportado),
     });
   }
 
-  // Subsequent dated contribution deltas across snapshots
   for (let i = 1; i < entityPoints.length; i++) {
     const deltaAp = round2(entityPoints[i].aportado - entityPoints[i - 1].aportado);
     if (Math.abs(deltaAp) > 0.01) {
@@ -130,15 +120,10 @@ function buildEntityCashflows(entityPoints, priorAnnualRecords, latestDate) {
     }
   }
 
-  // Terminal market valuation
   flows.push({ date: latestDate || lastPt.date, amount: round2(lastPt.total) });
   return flows;
 }
 
-/**
- * Computes Time-Weighted Return (TWR) across the tracked snapshots timeline:
- * chains (1 + r_t) where r_t = efectoMercadoEUR / (prevTotal + max(0, nuevaAportacionEUR))
- */
 function computeSnapshotTWR(points) {
   if (!points || points.length < 2) {
     return { twrPeriodPct: 0, twrAnnualizedPct: null, trackedDays: 0 };
@@ -173,7 +158,9 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
   const sortedSnapshots = snapshots.slice().sort((a, b) => a.date.localeCompare(b.date));
 
   const prevByFund = new Map();
+  const maxValorByFund = new Map();
   let prevPortfolio = null;
+  let runningMaxPortfolioTotal = 0;
 
   const timeline = sortedSnapshots.map((snap, snapIndex) => {
     const rawItems = itemsBySnap.get(snap.id) || [];
@@ -182,6 +169,12 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
     const portfolioGanancia = round2(portfolioTotal - portfolioAportado);
     const portfolioRentabilidadPct =
       portfolioAportado > 0 ? round2((portfolioTotal / portfolioAportado - 1) * 100) : 0;
+
+    runningMaxPortfolioTotal = round2(Math.max(runningMaxPortfolioTotal, portfolioTotal));
+    const portfolioDrawdownPct =
+      runningMaxPortfolioTotal > 0
+        ? round2(((portfolioTotal - runningMaxPortfolioTotal) / runningMaxPortfolioTotal) * 100)
+        : 0;
 
     let deltaTotalEUR = 0;
     let deltaTotalPct = null;
@@ -216,6 +209,15 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
         const rentabilidadPct = aportado > 0 ? round2((total / aportado - 1) * 100) : 0;
         const pesoPct = portfolioTotal > 0 ? round2((total / portfolioTotal) * 100) : 0;
 
+        // 4.2 Average Buy Price (Coste medio por participación) & Drawdown from Peak NAV
+        const precioMedioCompra = participaciones > 0 ? round4(aportado / participaciones) : 0;
+        const vsPrecioMedioPct =
+          precioMedioCompra > 0 ? round2(((valor - precioMedioCompra) / precioMedioCompra) * 100) : 0;
+        const prevMaxValor = maxValorByFund.get(it.fundId) || 0;
+        const maxValor = round4(Math.max(prevMaxValor, valor));
+        maxValorByFund.set(it.fundId, maxValor);
+        const drawdownPct = maxValor > 0 ? round2(((valor - maxValor) / maxValor) * 100) : 0;
+
         const prevFund = prevByFund.get(it.fundId);
         let fDeltaTotalEUR = 0;
         let fDeltaTotalPct = null;
@@ -235,7 +237,6 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
           fEfectoMercadoPct = base > 0 ? round2((fEfectoMercadoEUR / base) * 100) : 0;
           fDeltaValorPct = prevFund.valor > 0 ? round2(((valor - prevFund.valor) / prevFund.valor) * 100) : 0;
         } else if (snapIndex > 0 && aportado > 0) {
-          // First entry into a newly added fund after portfolio inception
           fDeltaTotalEUR = total;
           fNuevaAportacionEUR = aportado;
           fNuevasParticipaciones = participaciones;
@@ -255,6 +256,10 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
           ganancia,
           rentabilidadPct,
           pesoPct,
+          precioMedioCompra,
+          vsPrecioMedioPct,
+          maxValor,
+          drawdownPct,
           hasPrev: Boolean(prevFund) || (snapIndex > 0 && aportado > 0),
           deltaTotalEUR: fDeltaTotalEUR,
           deltaTotalPct: fDeltaTotalPct,
@@ -281,6 +286,8 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
       aportado: portfolioAportado,
       ganancia: portfolioGanancia,
       rentabilidadPct: portfolioRentabilidadPct,
+      maxTotal: runningMaxPortfolioTotal,
+      drawdownPct: portfolioDrawdownPct,
       hasPrev: Boolean(prevPortfolio),
       deltaTotalEUR,
       deltaTotalPct,
@@ -314,7 +321,6 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
     }
   }
 
-  // Compute Annualized Return (XIRR / TIR + TWR) for total portfolio and per fund
   let annualizedMetrics = {
     xirrPct: null,
     hasMultiYearHistory: false,
@@ -357,7 +363,6 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
       });
     }
 
-    // Enrich latest.items directly with annualizedPct for effortless table rendering
     for (const it of latest.items) {
       const fm = byFund.get(it.fundId);
       it.annualizedXirrPct = fm ? fm.xirrPct : null;
@@ -383,9 +388,158 @@ export function buildInvestmentTimeline(funds, snapshots, snapshotItems, annualS
 }
 
 /**
+ * 4.1 Initializes sensible target weights (%) summing to 100% if user hasn't saved custom ones yet.
+ */
+export function getInitialTargetWeightsMap(funds, latestSnapshot) {
+  const activeFunds = (funds || []).filter((f) => f.active !== false);
+  const map = {};
+  if (activeFunds.length === 0) return map;
+
+  const hasSavedTargets = activeFunds.some(
+    (f) => f.targetWeightPct !== null && f.targetWeightPct !== undefined && Number.isFinite(Number(f.targetWeightPct))
+  );
+
+  if (hasSavedTargets) {
+    for (const f of activeFunds) {
+      map[f.id] = Number(f.targetWeightPct) || 0;
+    }
+    return map;
+  }
+
+  // Default to rounded current weights summing to 100% (or equal split if portfolio is empty)
+  const total = latestSnapshot ? Number(latestSnapshot.total) || 0 : 0;
+  let runningSum = 0;
+  activeFunds.forEach((f, idx) => {
+    if (idx === activeFunds.length - 1) {
+      map[f.id] = round2(Math.max(0, 100 - runningSum));
+    } else if (total > 0) {
+      const it = latestSnapshot.items.find((x) => x.fundId === f.id);
+      const w = Math.round(((it ? it.total : 0) / total) * 100);
+      map[f.id] = w;
+      runningSum += w;
+    } else {
+      const w = Math.round(100 / activeFunds.length);
+      map[f.id] = w;
+      runningSum += w;
+    }
+  });
+  return map;
+}
+
+/**
+ * 4.1 Buy-Only DCA Rebalance Calculator (Water-Filling Simplex Projection)
+ * Distributes `contributionEUR` across underweight funds without selling overweight funds.
+ */
+export function computeRebalancePlan(funds, latestSnapshot, targetWeightsMap = {}, contributionEUR = 0) {
+  const activeFunds = (funds || []).filter((f) => f.active !== false);
+  const contrib = Math.max(0, round2(Number(contributionEUR) || 0));
+  const currentByFund = new Map();
+  if (latestSnapshot && Array.isArray(latestSnapshot.items)) {
+    for (const it of latestSnapshot.items) {
+      currentByFund.set(it.fundId, round2(it.total));
+    }
+  }
+
+  const currentPortfolioTotal = round2(
+    activeFunds.reduce((acc, f) => acc + (currentByFund.get(f.id) || 0), 0)
+  );
+
+  const rawWeights = activeFunds.map((f) => Math.max(0, Number(targetWeightsMap[f.id]) || 0));
+  const weightSumPct = round2(rawWeights.reduce((a, b) => a + b, 0));
+
+  const buyByFund = new Map(activeFunds.map((f) => [f.id, 0]));
+
+  if (contrib > 0 && weightSumPct > 0) {
+    let candidates = activeFunds
+      .map((f, idx) => ({
+        fundId: f.id,
+        curVal: currentByFund.get(f.id) || 0,
+        normW: rawWeights[idx] / weightSumPct,
+      }))
+      .filter((c) => c.normW > 0);
+
+    let guard = 0;
+    while (candidates.length > 0 && guard < 20) {
+      guard++;
+      const sumW = candidates.reduce((a, c) => a + c.normW, 0);
+      const sumV = candidates.reduce((a, c) => a + c.curVal, 0);
+      if (sumW <= 0) break;
+
+      let removedAny = false;
+      const nextCandidates = [];
+      for (const c of candidates) {
+        const idealPost = (sumV + contrib) * (c.normW / sumW);
+        const tentativeBuy = idealPost - c.curVal;
+        if (tentativeBuy <= 1e-6) {
+          buyByFund.set(c.fundId, 0);
+          removedAny = true;
+        } else {
+          buyByFund.set(c.fundId, tentativeBuy);
+          nextCandidates.push(c);
+        }
+      }
+      if (!removedAny) break;
+      candidates = nextCandidates;
+    }
+
+    // Round to exact cents so sum === contrib
+    let roundedSum = 0;
+    let largestFundId = null;
+    let largestBuy = -1;
+    for (const f of activeFunds) {
+      const b = round2(Math.max(0, buyByFund.get(f.id) || 0));
+      buyByFund.set(f.id, b);
+      roundedSum = round2(roundedSum + b);
+      if (b > largestBuy) {
+        largestBuy = b;
+        largestFundId = f.id;
+      }
+    }
+    const diff = round2(contrib - roundedSum);
+    if (largestFundId && Math.abs(diff) > 0 && Math.abs(diff) <= 0.2) {
+      buyByFund.set(largestFundId, round2((buyByFund.get(largestFundId) || 0) + diff));
+    }
+  }
+
+  const postPortfolioTotal = round2(currentPortfolioTotal + contrib);
+
+  const rows = activeFunds.map((f, idx) => {
+    const currentTotal = currentByFund.get(f.id) || 0;
+    const currentPct = currentPortfolioTotal > 0 ? round2((currentTotal / currentPortfolioTotal) * 100) : 0;
+    const targetPct = round2(rawWeights[idx]);
+    const buyEUR = buyByFund.get(f.id) || 0;
+    const postTotal = round2(currentTotal + buyEUR);
+    const postPct = postPortfolioTotal > 0 ? round2((postTotal / postPortfolioTotal) * 100) : 0;
+    const gapPct = round2(currentPct - targetPct);
+    const latestIt = latestSnapshot ? latestSnapshot.items.find((x) => x.fundId === f.id) : null;
+    const estShares =
+      latestIt && latestIt.valor > 0 && buyEUR > 0 ? round4(buyEUR / latestIt.valor) : 0;
+
+    return {
+      fundId: f.id,
+      fund: f,
+      currentTotal,
+      currentPct,
+      targetPct,
+      gapPct,
+      buyEUR,
+      estShares,
+      postTotal,
+      postPct,
+    };
+  });
+
+  return {
+    rows,
+    weightSumPct,
+    currentPortfolioTotal,
+    contributionEUR: contrib,
+    postPortfolioTotal,
+  };
+}
+
+/**
  * Helper for Smart Pre-fill for a new or same-day snapshot on targetDate.
- * If a snapshot already exists on targetDate, pre-loads its exact values for instant editing;
- * otherwise copies APORTADO and PARTICIPACIONES from the latest prior snapshot.
  */
 export function buildPrefilledSnapshotDraft(funds, timeline, targetDate) {
   const activeFunds = funds.filter((f) => f.active !== false);

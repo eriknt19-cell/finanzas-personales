@@ -34,7 +34,18 @@ export function round4(n) {
   return Math.round((num + Number.EPSILON) * 10000) / 10000;
 }
 
+let privacyMasked = false;
+
+export function setPrivacyMask(enabled) {
+  privacyMasked = Boolean(enabled);
+}
+
+export function isPrivacyMaskEnabled() {
+  return privacyMasked;
+}
+
 export function formatEUR(value) {
+  if (privacyMasked) return '•••• €';
   const num = Number(value);
   if (!Number.isFinite(num)) return '0,00 €';
   const normalized = Math.abs(num) < 0.005 ? 0 : num;
@@ -42,6 +53,7 @@ export function formatEUR(value) {
 }
 
 export function formatSignedEUR(value) {
+  if (privacyMasked) return '•••• €';
   const num = Number(value);
   if (!Number.isFinite(num) || Math.abs(num) < 0.005) return '0,00 €';
   const sign = num > 0 ? '+' : '';
@@ -49,6 +61,7 @@ export function formatSignedEUR(value) {
 }
 
 export function formatNAV(value) {
+  if (privacyMasked) return '•••• €';
   const num = Number(value);
   if (!Number.isFinite(num)) return '0,0000 €';
   return `${eurFmt4.format(num)} €`;
