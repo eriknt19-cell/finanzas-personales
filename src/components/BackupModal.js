@@ -33,6 +33,7 @@ export function BackupView({ state, autoSave, showToast }) {
   const [encPassword, setEncPassword] = useState(cloudCfg ? cloudCfg.password : '');
   const [publishing, setPublishing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
+  const [lastPublishedAt, setLastPublishedAt] = useState('');
   const [pasteCode, setPasteCode] = useState('');
   const [connectingCode, setConnectingCode] = useState(false);
 
@@ -62,25 +63,50 @@ export function BackupView({ state, autoSave, showToast }) {
   );
 
   const handlePublishAndActivate = async (e) => {
-    e.preventDefault();
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const activeToken = ghToken || (cloudCfg && cloudCfg.token) || '';
+    const activePass = encPassword || (cloudCfg && cloudCfg.password) || '';
     setPublishing(true);
-    setProgressMsg('Iniciando configuración...');
+    setProgressMsg('Iniciando subida a GitHub Pages...');
     try {
       const currentPayload = await getCurrentFullPayload();
       const cfg = await setupOneClickMobileCloud({
-        token: ghToken,
-        password: encPassword,
+        token: activeToken,
+        password: activePass,
         currentPayload,
         onProgress: (msg) => setProgressMsg(msg),
       });
       setCloudCfg(cfg);
-      await syncWithCloudNow({ pushBack: false });
-      showToast('¡App publicada y nube cifrada activada para tu iPhone 17 Pro!', 'good');
+      setGhToken(cfg.token);
+      setEncPassword(cfg.password);
+      await syncWithCloudNow({ pushBack: true });
+      const timeStr = new Date().toTimeString().slice(0, 8);
+      setLastPublishedAt(timeStr);
+      showToast('¡Nueva versión subida! Espera ~45 s y abre la app en tu iPhone.', 'good');
     } catch (err) {
-      showToast(err.message || 'No se pudo completar la configuración.', 'danger');
+      showToast(err.message || 'No se pudo completar la subida.', 'danger');
     } finally {
       setPublishing(false);
     }
+  };
+
+  const handleForceRefreshAppUI = async () => {
+    try {
+      if (cloudCfg) {
+        await syncWithCloudNow({ pushBack: true });
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch (_) {
+      // Proceed to hard reload
+    }
+    window.location.replace(`${window.location.pathname}?u=${Date.now()}`);
   };
 
   const handleConnectWithCode = async (e) => {
@@ -90,6 +116,8 @@ export function BackupView({ state, autoSave, showToast }) {
       const cfg = parseConnectionCode(pasteCode);
       saveCloudConfig(cfg);
       setCloudCfg(cfg);
+      setGhToken(cfg.token);
+      setEncPassword(cfg.password);
       const ok = await syncWithCloudNow({ pushBack: false });
       if (ok) {
         setPasteCode('');
@@ -434,6 +462,18 @@ export function BackupView({ state, autoSave, showToast }) {
                 )
               : null,
 
+            publishing
+              ? h('div', { className: 'alert-box alert-info' }, `⏳ ${progressMsg}`)
+              : null,
+
+            lastPublishedAt
+              ? h(
+                  'div',
+                  { className: 'alert-box alert-info' },
+                  `✓ Nueva versión publicada a las ${lastPublishedAt}. GitHub Pages tarda unos 45-60 segundos en actualizar el servidor. Pasado un minuto, cierra del todo la app Finanzas en tu iPhone (deslizando hacia arriba) y ábrela de nuevo.`
+                )
+              : null,
+
             h(
               'div',
               { className: 'toolbar-group' },
@@ -442,13 +482,22 @@ export function BackupView({ state, autoSave, showToast }) {
                     'button',
                     {
                       type: 'button',
-                      className: 'btn btn-sm',
+                      className: 'btn btn-primary btn-sm',
                       disabled: publishing,
                       onClick: handlePublishAndActivate,
                     },
-                    publishing ? 'Actualizando...' : '⬆ Subir nuevas mejoras de la app al iPhone'
+                    publishing ? '⏳ Subiendo mejoras...' : '⬆ Subir nuevas mejoras de la app al iPhone'
                   )
                 : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  onClick: handleForceRefreshAppUI,
+                },
+                '🔄 Recargar última interfaz en este dispositivo'
+              ),
               h(
                 'button',
                 {

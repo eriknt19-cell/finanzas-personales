@@ -368,14 +368,41 @@ async function persistAndNotify() {
   }
 }
 
+async function pullAndMergeLocalDiskIfPC() {
+  if (!isLocalPCServer() || typeof fetch !== 'function') return false;
+  try {
+    const resp = await fetch(`./api/data?cb=${Date.now()}`, { cache: 'no-store' });
+    if (!resp.ok) return false;
+    const diskData = await resp.json();
+    if (diskData && !diskData.empty && Array.isArray(diskData.categories)) {
+      const curRaw = await readRawIndexedDB();
+      if (curRaw.categories.length > 0) {
+        const curPayload = formatStateFromRaw(curRaw);
+        const mergedDisk = mergeFinancialPayloads(curPayload, diskData);
+        await writePayloadToIndexedDB(mergedDisk);
+      } else {
+        await writePayloadToIndexedDB(diskData);
+      }
+      return true;
+    }
+  } catch (_) {
+    // Ignore
+  }
+  return false;
+}
+
 // Auto-sync listeners when coming back online or bringing iPhone/PC tab to foreground
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     if (getCloudConfig()) syncWithCloudNow({ pushBack: isCloudDirty() });
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && getCloudConfig()) {
-      syncWithCloudNow({ pushBack: isCloudDirty() });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible') {
+      const mergedFromDisk = await pullAndMergeLocalDiskIfPC();
+      if (mergedFromDisk) notifyDB();
+      if (getCloudConfig()) {
+        syncWithCloudNow({ pushBack: mergedFromDisk || isCloudDirty() });
+      }
     }
   });
 }
@@ -385,32 +412,15 @@ export async function loadAllState() {
     initialBootDone = true;
     consumeUrlConnectionHash();
 
-    // 1. On local PC server, hydrate from data/finanzas-datos.json first
-    if (isLocalPCServer() && typeof fetch === 'function') {
-      try {
-        const resp = await fetch('./api/data', { cache: 'no-store' });
-        if (resp.ok) {
-          const diskData = await resp.json();
-          if (diskData && !diskData.empty && Array.isArray(diskData.categories)) {
-            const curRaw = await readRawIndexedDB();
-            if (curRaw.categories.length > 0) {
-              const curPayload = formatStateFromRaw(curRaw);
-              const mergedDisk = mergeFinancialPayloads(curPayload, diskData);
-              await writePayloadToIndexedDB(mergedDisk);
-            } else {
-              await writePayloadToIndexedDB(diskData);
-            }
-            autoSaveStatus = {
-              mode: getCloudConfig() ? 'cloud+disk' : 'disk',
-              savedAt: new Date().toTimeString().slice(0, 8),
-              cloudConnected: Boolean(getCloudConfig()),
-              error: null,
-            };
-          }
-        }
-      } catch (_) {
-        // Fallback to IndexedDB
-      }
+    // 1. On local PC server, hydrate from data/finanzas-datos.json first (including external Antigravity updates)
+    const loadedDisk = await pullAndMergeLocalDiskIfPC();
+    if (loadedDisk) {
+      autoSaveStatus = {
+        mode: getCloudConfig() ? 'cloud+disk' : 'disk',
+        savedAt: new Date().toTimeString().slice(0, 8),
+        cloudConnected: Boolean(getCloudConfig()),
+        error: null,
+      };
     }
 
     // 2. Ensure base categories exist before merging cloud
@@ -424,9 +434,9 @@ export async function loadAllState() {
       });
     }
 
-    // 3. If Encrypted Cloud Sync is configured (iPhone or PC), pull & two-way merge in background immediately
+    // 3. If Encrypted Cloud Sync is configured (iPhone or PC), pull & two-way merge (pushing any new PC disk updates to iPhone!)
     if (getCloudConfig()) {
-      syncWithCloudNow({ pushBack: isCloudDirty() });
+      syncWithCloudNow({ pushBack: loadedDisk || isCloudDirty() });
     }
   }
 

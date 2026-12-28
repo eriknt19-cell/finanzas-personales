@@ -417,18 +417,38 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
 
   const branch = repo.default_branch || 'main';
 
-  // 3. Fetch local static files to deploy
-  step('Empaquetando módulos de la aplicación...');
+  // 3. Fetch local static files to deploy (with cache-busting query + unique build version stamp)
+  step('Empaquetando módulos nuevos de la aplicación...');
+  const buildStamp = Date.now();
   const treeEntries = [
     { path: '.nojekyll', mode: '100644', type: 'blob', content: '' },
+    {
+      path: 'version.json',
+      mode: '100644',
+      type: 'blob',
+      content: JSON.stringify({ version: buildStamp, publishedAt: new Date().toISOString() }, null, 2),
+    },
   ];
 
   for (const relPath of PUBLISHABLE_APP_FILES) {
-    const assetResp = await fetch(`./${relPath}`, { cache: 'no-store' });
+    const assetResp = await fetch(`./${relPath}?cb=${buildStamp}`, { cache: 'no-store' });
     if (!assetResp.ok) {
-      throw new Error(`No se pudo leer el archivo local ${relPath} para publicar.`);
+      throw new Error(`No se pudo leer el archivo local ${relPath} (asegúrate de tener abierto Iniciar_Finanzas.bat).`);
     }
-    const text = await assetResp.text();
+    let text = await assetResp.text();
+
+    // Stamp unique build version into index.html and sw.js so iOS Safari/PWA always detects & fetches the update
+    if (relPath === 'index.html') {
+      text = text
+        .replace('./styles/main.css', `./styles/main.css?v=${buildStamp}`)
+        .replace('./src/main.js', `./src/main.js?v=${buildStamp}`);
+    } else if (relPath === 'sw.js') {
+      text = text.replace(
+        /const CACHE_NAME = '[^']+';/,
+        `const CACHE_NAME = 'finanzas-personales-v8-${buildStamp}';`
+      );
+    }
+
     treeEntries.push({
       path: relPath,
       mode: '100644',
@@ -470,11 +490,14 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
   });
   if (!updateRefResp.ok) throw new Error('No se pudo actualizar la rama principal.');
 
-  // 5. Enable GitHub Pages
-  step('Activando enlace HTTPS seguro para iPhone...');
+  // 5. Enable GitHub Pages & request immediate Pages deployment build
+  step('Activando y refrescando despliegue HTTPS para iPhone...');
   await ghFetch(`/repos/${username}/${REPO_NAME}/pages`, cleanToken, {
     method: 'POST',
     body: JSON.stringify({ source: { branch, path: '/' } }),
+  });
+  await ghFetch(`/repos/${username}/${REPO_NAME}/pages/builds`, cleanToken, {
+    method: 'POST',
   });
 
   const pagesUrl = `https://${username}.github.io/${REPO_NAME}/`;

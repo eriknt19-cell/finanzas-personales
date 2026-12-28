@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanzas-personales-v7';
+const CACHE_NAME = 'finanzas-personales-v8-1798499875871';
 const ASSETS = [
   './',
   './index.html',
@@ -25,7 +25,21 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then(async (cache) => {
+        // Bypass browser HTTP disk cache during install so iOS never caches stale CDN assets
+        await Promise.all(
+          ASSETS.map(async (asset) => {
+            const req = new Request(asset, { cache: 'reload' });
+            const res = await fetch(req);
+            if (res.ok) {
+              await cache.put(asset, res);
+            }
+          })
+        );
+      })
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -42,13 +56,18 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.pathname.endsWith('/api/data') || url.hostname === 'api.github.com') return;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() =>
+        caches.match(event.request).then((exact) => exact || caches.match(event.request, { ignoreSearch: true }))
+      )
   );
 });
