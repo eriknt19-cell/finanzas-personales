@@ -5,7 +5,7 @@ import { round2, round4, todayISO, uid } from './formatters.js';
 
 export const KNOWN_MORNINGSTAR_IDS = {
   IE00BYX5NX33: '0P0001CLDK',
-  IE0007987708: '0P00000RQ8',
+  IE0007987708: '0P00000RN9',
   IE000QAZP7L2: '0P0001XF3Z',
 };
 

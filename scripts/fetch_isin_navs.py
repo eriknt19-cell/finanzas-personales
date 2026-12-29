@@ -2,8 +2,9 @@
 """
 Autonomous 24/7 Public ISIN NAV Collector (GitHub Actions Cloud Worker).
 Fetches official daily EUR Net Asset Values (Valor Liquidativo) for the tracked ISINs
-in `public-funds.json` and updates `nav-feed.json` (contains ONLY public market quotes,
-zero personal financial data).
+in `public-funds.json` using verified live endpoints (Yahoo Finance v8 Chart + Meta,
+QueFondos 6-decimal EUR ficha, Finect JSON-LD, and Financial Times Tearsheet)
+and updates `nav-feed.json` (contains ONLY public market quotes, zero personal data).
 """
 
 import datetime
@@ -18,9 +19,10 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUBLIC_FUNDS_PATH = os.path.join(ROOT_DIR, "public-funds.json")
 NAV_FEED_PATH = os.path.join(ROOT_DIR, "nav-feed.json")
 
+# Live-verified exact EUR Accumulation share-class symbols on Yahoo Finance (.F)
 KNOWN_MORNINGSTAR_IDS = {
     "IE00BYX5NX33": "0P0001CLDK",
-    "IE0007987708": "0P00000RQ8",
+    "IE0007987708": "0P00000RN9",
     "IE000QAZP7L2": "0P0001XF3Z",
 }
 
@@ -50,90 +52,63 @@ def decimal_places(num):
     return len(s.split(".")[1]) if "." in s else 0
 
 
-def parse_morningstar_payload(text):
-    out = {}
-    data = json.loads(text)
-    if isinstance(data, list):
-        for row in data:
-            if isinstance(row, list) and len(row) >= 2:
-                ms, val = row[0], row[1]
-                dt = datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.timezone.utc)
-                iso = dt.strftime("%Y-%m-%d")
-                price = round(float(val), 4)
-                if price > 0:
-                    out[iso] = price
-    elif isinstance(data, dict):
-        sec_list = data.get("TimeSeries", {}).get("Security", [])
-        for sec in sec_list:
-            for hd in sec.get("HistoryDetail", []):
-                iso = str(hd.get("EndDate", ""))[:10]
-                val = hd.get("Value")
-                if re.match(r"^\d{4}-\d{2}-\d{2}$", iso) and val is not None:
-                    price = round(float(val), 4)
-                    if price > 0:
-                        out[iso] = price
-    return out
+def fetch_yahoo_series(isin, hint_id=None):
+    symbols = []
+    m_id = KNOWN_MORNINGSTAR_IDS.get(isin) or hint_id
+    if m_id:
+        symbols.append(f"{m_id}.F" if not m_id.endswith(".F") else m_id)
+    try:
+        s_url = (
+            f"https://query2.finance.yahoo.com/v1/finance/search"
+            f"?q={urllib.parse.quote(isin)}&quotesCount=5&newsCount=0"
+        )
+        s_obj = json.loads(http_get(s_url))
+        for q in s_obj.get("quotes") or []:
+            sym = q.get("symbol")
+            # Prefer Morningstar .F mutual fund NAV feeds over exchange secondary listings (.SG)
+            if sym and sym.startswith("0P") and sym not in symbols:
+                symbols.append(sym)
+    except Exception:
+        pass
 
-
-def discover_morningstar_secid(isin):
-    for host, univ in [
-        ("tools.morningstar.es", "FOESP$$ALL|FOGBR$$ALL"),
-        ("tools.morningstar.co.uk", "FOGBR$$ALL|FOESP$$ALL"),
-    ]:
+    for sym in symbols:
         try:
-            q_univ = urllib.parse.quote(univ, safe="")
-            url = (
-                f"https://{host}/api/rest.svc/klr5zyak8x/security/screener"
-                f"?page=1&pageSize=5&outputType=json&languageId=es-ES&currencyId=EUR"
-                f"&universeIds={q_univ}&securityDataPoints=SecId|TenforeId|ClosePrice|PriceCurrency"
-                f"&term={urllib.parse.quote(isin)}"
+            c_url = (
+                f"https://query1.finance.yahoo.com/v8/finance/chart/"
+                f"{urllib.parse.quote(sym)}?range=3mo&interval=1d"
             )
-            txt = http_get(url)
-            obj = json.loads(txt)
-            rows = obj.get("rows") or []
-            for r in rows:
-                sec_id = r.get("SecId")
-                if sec_id:
-                    return sec_id
+            c_obj = json.loads(http_get(c_url))
+            res = (c_obj.get("chart") or {}).get("result") or []
+            if not res:
+                continue
+            r0 = res[0]
+            meta = r0.get("meta") or {}
+            currency = str(meta.get("currency") or "").upper()
+            if currency and currency != "EUR":
+                continue
+
+            pts = {}
+            timestamps = r0.get("timestamp") or []
+            closes = (((r0.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+            for ts, cl in zip(timestamps, closes):
+                if ts and cl is not None and float(cl) > 0:
+                    iso = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+                    pts[iso] = round(float(cl), 4)
+
+            # Include latest regularMarketPrice + regularMarketTime (often 1 trading day ahead of close array!)
+            reg_price = meta.get("regularMarketPrice")
+            reg_time = meta.get("regularMarketTime")
+            if reg_price and reg_time and float(reg_price) > 0:
+                reg_iso = datetime.datetime.fromtimestamp(
+                    float(reg_time), tz=datetime.timezone.utc
+                ).strftime("%Y-%m-%d")
+                pts[reg_iso] = round(float(reg_price), 4)
+
+            if pts:
+                return pts
         except Exception:
             continue
-    return KNOWN_MORNINGSTAR_IDS.get(isin)
-
-
-def fetch_morningstar_series(isin, hint_id=None, days_back=95):
-    start_date = (datetime.date.today() - datetime.timedelta(days=days_back)).strftime("%Y-%m-%d")
-    candidates = [
-        ("tools.morningstar.es", "isin", f"{isin}]2]0]FOESP$$ALL"),
-        ("tools.morningstar.co.uk", "isin", f"{isin}]2]0]FOGBR$$ALL"),
-    ]
-    m_id = hint_id or KNOWN_MORNINGSTAR_IDS.get(isin) or discover_morningstar_secid(isin)
-    if m_id:
-        candidates.extend(
-            [
-                ("tools.morningstar.es", "Morningstar", f"{m_id}]2]0]FOESP$$ALL"),
-                ("tools.morningstar.co.uk", "Morningstar", f"{m_id}]2]0]FOGBR$$ALL"),
-                ("tools.morningstar.es", "Morningstar", f"{m_id}]2]0]FOGBR$$ALL"),
-            ]
-        )
-
-    merged = {}
-    for host, idtype, id_param in candidates:
-        for out_type in ("COMPACTJSON", "JSON"):
-            try:
-                q_id = urllib.parse.quote(id_param, safe="")
-                url = (
-                    f"https://{host}/api/rest.svc/timeseries_price/t92wz0sj7c"
-                    f"?currencyId=EUR&idtype={idtype}&frequency=daily"
-                    f"&outputType={out_type}&startDate={start_date}&id={q_id}"
-                )
-                txt = http_get(url)
-                pts = parse_morningstar_payload(txt)
-                if pts:
-                    merged.update(pts)
-                    return merged
-            except Exception:
-                continue
-    return merged
+    return {}
 
 
 def fetch_quefondos_latest(isin):
@@ -156,43 +131,24 @@ def fetch_quefondos_latest(isin):
     return {}
 
 
-def fetch_yahoo_series(isin, hint_id=None):
-    symbols = []
-    m_id = hint_id or KNOWN_MORNINGSTAR_IDS.get(isin)
-    if m_id:
-        symbols.append(f"{m_id}.F")
+def fetch_finect_latest(isin):
     try:
-        s_url = f"https://query2.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(isin)}&quotesCount=5&newsCount=0"
-        s_obj = json.loads(http_get(s_url))
-        for q in s_obj.get("quotes") or []:
-            sym = q.get("symbol")
-            if sym and sym not in symbols:
-                symbols.append(sym)
+        url = f"https://www.finect.com/fondos-inversion/{urllib.parse.quote(isin)}"
+        raw_html = http_get(url)
+        m_price = re.search(
+            r'"price"\s*:\s*"([0-9]+(?:\.[0-9]+)?)"\s*,\s*"priceCurrency"\s*:\s*"EUR"',
+            raw_html,
+        )
+        if not m_price:
+            return {}
+        price = round(float(m_price.group(1)), 4)
+        # Look for date near NAV or default to latest business date if accompanied by date string
+        m_dt = re.search(r"Valor liquidativo[^0-9]{0,40}([0-3][0-9])/([0-1][0-9])/(20[2-9][0-9])", raw_html)
+        if m_dt:
+            iso = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
+            return {iso: price}
     except Exception:
         pass
-
-    for sym in symbols:
-        try:
-            c_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=3mo&interval=1d"
-            c_obj = json.loads(http_get(c_url))
-            res = (c_obj.get("chart") or {}).get("result") or []
-            if not res:
-                continue
-            r0 = res[0]
-            currency = (r0.get("meta") or {}).get("currency", "").upper()
-            if currency and currency != "EUR":
-                continue
-            timestamps = r0.get("timestamp") or []
-            closes = (((r0.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
-            pts = {}
-            for ts, cl in zip(timestamps, closes):
-                if ts and cl is not None and float(cl) > 0:
-                    iso = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
-                    pts[iso] = round(float(cl), 4)
-            if pts:
-                return pts
-        except Exception:
-            continue
     return {}
 
 
@@ -237,7 +193,6 @@ def merge_fund_points(existing_map, new_points):
     for iso, price in sorted(new_points.items()):
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", iso) or price <= 0.05:
             continue
-        # Guardrail against corrupt upstream scrape (>55% jump vs latest known index fund NAV)
         if ref_price and ref_price > 0:
             ratio = price / ref_price
             if ratio > 1.55 or ratio < 0.45:
@@ -247,7 +202,6 @@ def merge_fund_points(existing_map, new_points):
             merged[iso] = round(float(price), 4)
             ref_price = merged[iso]
 
-    # Keep most recent 400 trading days per ISIN
     trimmed_keys = sorted(merged.keys())[-400:]
     return {k: merged[k] for k in trimmed_keys}
 
@@ -278,15 +232,17 @@ def main():
         isin = str(entry.get("isin") or "").strip().upper()
         if not isin:
             continue
-        hint_id = entry.get("morningstarId") or KNOWN_MORNINGSTAR_IDS.get(isin)
+        hint_id = KNOWN_MORNINGSTAR_IDS.get(isin) or entry.get("morningstarId")
         collected = {}
         used = []
 
-        ms_pts = fetch_morningstar_series(isin, hint_id=hint_id)
-        if ms_pts:
-            collected.update(ms_pts)
-            used.append(f"morningstar({len(ms_pts)})")
+        # 1. Yahoo Finance v8 Chart + regularMarketPrice (3-month daily 4-decimal series)
+        yh_pts = fetch_yahoo_series(isin, hint_id=hint_id)
+        if yh_pts:
+            collected.update(yh_pts)
+            used.append(f"yahoo({len(yh_pts)})")
 
+        # 2. QueFondos Spanish Ficha (6-decimal exact EUR NAV)
         qf_pts = fetch_quefondos_latest(isin)
         if qf_pts:
             for dt_k, p_v in qf_pts.items():
@@ -294,12 +250,15 @@ def main():
                     collected[dt_k] = p_v
             used.append("quefondos")
 
-        if not collected:
-            yh_pts = fetch_yahoo_series(isin, hint_id=hint_id)
-            if yh_pts:
-                collected.update(yh_pts)
-                used.append(f"yahoo({len(yh_pts)})")
+        # 3. Finect JSON-LD
+        fn_pts = fetch_finect_latest(isin)
+        if fn_pts:
+            for dt_k, p_v in fn_pts.items():
+                if dt_k not in collected or decimal_places(p_v) >= decimal_places(collected[dt_k]):
+                    collected[dt_k] = p_v
+            used.append("finect")
 
+        # 4. Financial Times fallback
         if not collected:
             ft_pts = fetch_ft_latest(isin)
             if ft_pts:
