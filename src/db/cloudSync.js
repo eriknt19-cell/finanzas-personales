@@ -15,6 +15,7 @@ const PUBLISHABLE_APP_FILES = [
   'sw.js',
   'assets/icon.svg',
   'styles/main.css',
+  'scripts/fetch_isin_navs.py',
   'src/main.js',
   'src/App.js',
   'src/lib/ui.js',
@@ -24,6 +25,7 @@ const PUBLISHABLE_APP_FILES = [
   'src/domain/formatters.js',
   'src/domain/budgetEngine.js',
   'src/domain/investmentEngine.js',
+  'src/domain/isinNavService.js',
   'src/importers/fondosExcelImporter.js',
   'src/importers/backupService.js',
   'src/components/Charts.js',
@@ -32,6 +34,75 @@ const PUBLISHABLE_APP_FILES = [
   'src/components/ExpenseAnalyticsView.js',
   'src/components/BackupModal.js',
 ];
+
+const KNOWN_MORNINGSTAR_IDS = {
+  IE00BYX5NX33: '0P0001CLDK',
+  IE0007987708: '0P00000RQ8',
+  IE000QAZP7L2: '0P0001XF3Z',
+};
+
+const DAILY_ISIN_WORKFLOW_PATH = '.github/workflows/daily-isin-nav.yml';
+const DAILY_ISIN_WORKFLOW_YML = `name: Actualizar Valores Liquidativos por ISIN (24/7)
+
+on:
+  schedule:
+    - cron: '5 20 * * 1-5'
+    - cron: '30 7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-nav-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch official EUR NAVs by ISIN
+        run: python3 scripts/fetch_isin_navs.py
+
+      - name: Commit updated nav-feed.json if changed
+        run: |
+          git config user.name "Finanzas Robot ISIN"
+          git config user.email "actions@github.com"
+          git add nav-feed.json
+          git diff --staged --quiet || (git commit -m "Auto-update ISIN NAV feed" && git push)
+`;
+
+function buildSeedNavFeedFromPayload(payload, existingFeed = null) {
+  const byIsin =
+    existingFeed && existingFeed.byIsin && typeof existingFeed.byIsin === 'object'
+      ? JSON.parse(JSON.stringify(existingFeed.byIsin))
+      : {};
+
+  if (payload && Array.isArray(payload.funds) && Array.isArray(payload.snapshots)) {
+    const isinByFundId = new Map();
+    for (const f of payload.funds) {
+      if (f && f.id && f.isin) isinByFundId.set(f.id, f.isin.trim().toUpperCase());
+    }
+    const dateBySnapId = new Map();
+    for (const sn of payload.snapshots) {
+      if (sn && sn.id && sn.date) dateBySnapId.set(sn.id, sn.date);
+    }
+    for (const it of payload.snapshotItems || []) {
+      const isin = isinByFundId.get(it.fundId);
+      const dt = dateBySnapId.get(it.snapshotId);
+      const val = Math.round((Number(it.valor) || 0) * 10000) / 10000;
+      if (isin && dt && val > 0.05) {
+        if (!byIsin[isin]) byIsin[isin] = {};
+        if (!byIsin[isin][dt]) byIsin[isin][dt] = val;
+      }
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    updatedAt: (existingFeed && existingFeed.updatedAt) || new Date().toISOString(),
+    byIsin,
+  };
+}
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -417,9 +488,37 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
 
   const branch = repo.default_branch || 'main';
 
-  // 3. Fetch local static files to deploy (with cache-busting query + unique build version stamp)
-  step('Empaquetando módulos nuevos de la aplicación...');
+  // 3. Fetch local static files + public ISIN list + merged nav-feed.json (ZERO personal amounts/shares!)
+  step('Empaquetando módulos nuevos y configuración ISIN 24/7...');
   const buildStamp = Date.now();
+  const publicFundsList = ((currentPayload && currentPayload.funds) || [])
+    .filter((f) => f && f.active !== false && f.isin)
+    .map((f) => {
+      const cleanIsin = f.isin.trim().toUpperCase();
+      return {
+        isin: cleanIsin,
+        name: f.name || cleanIsin,
+        morningstarId: KNOWN_MORNINGSTAR_IDS[cleanIsin] || undefined,
+      };
+    });
+
+  // Preserve any existing nav-feed.json already collected in the GitHub repo
+  let existingRemoteFeed = null;
+  try {
+    const feedResp = await ghFetch(`/repos/${username}/${REPO_NAME}/contents/nav-feed.json?ref=${branch}`, cleanToken);
+    if (feedResp.ok) {
+      const feedMeta = await feedResp.json();
+      if (feedMeta && feedMeta.content) {
+        const rawText = new TextDecoder('utf-8').decode(base64ToBytes(feedMeta.content.replace(/\s+/g, '')));
+        existingRemoteFeed = JSON.parse(rawText);
+      }
+    }
+  } catch (_) {
+    // Ignore if nav-feed.json does not exist yet
+  }
+
+  const mergedNavFeed = buildSeedNavFeedFromPayload(currentPayload, existingRemoteFeed);
+
   const treeEntries = [
     { path: '.nojekyll', mode: '100644', type: 'blob', content: '' },
     {
@@ -427,6 +526,18 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
       mode: '100644',
       type: 'blob',
       content: JSON.stringify({ version: buildStamp, publishedAt: new Date().toISOString() }, null, 2),
+    },
+    {
+      path: 'public-funds.json',
+      mode: '100644',
+      type: 'blob',
+      content: JSON.stringify({ funds: publicFundsList }, null, 2),
+    },
+    {
+      path: 'nav-feed.json',
+      mode: '100644',
+      type: 'blob',
+      content: JSON.stringify(mergedNavFeed, null, 2),
     },
   ];
 
@@ -445,7 +556,7 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
     } else if (relPath === 'sw.js') {
       text = text.replace(
         /const CACHE_NAME = '[^']+';/,
-        `const CACHE_NAME = 'finanzas-personales-v8-${buildStamp}';`
+        `const CACHE_NAME = 'finanzas-personales-v9-${buildStamp}';`
       );
     }
 
@@ -502,6 +613,50 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
 
   const pagesUrl = `https://${username}.github.io/${REPO_NAME}/`;
 
+  // 5B. Attempt to install & trigger 24/7 GitHub Actions Cloud Robot (requires `workflow` token scope)
+  let cloudCronActive = false;
+  try {
+    step('Configurando robot automático 24/7 en GitHub Actions...');
+    let existingWfSha = null;
+    const checkWf = await ghFetch(
+      `/repos/${username}/${REPO_NAME}/contents/${DAILY_ISIN_WORKFLOW_PATH}?ref=${branch}`,
+      cleanToken
+    );
+    if (checkWf.ok) {
+      const wfMeta = await checkWf.json();
+      existingWfSha = wfMeta && wfMeta.sha ? wfMeta.sha : null;
+    }
+    const wfBytes = new TextEncoder().encode(DAILY_ISIN_WORKFLOW_YML);
+    const putBody = {
+      message: 'Activar robot diario 24/7 de valores liquidativos por ISIN',
+      content: bytesToBase64(wfBytes),
+      branch,
+      ...(existingWfSha ? { sha: existingWfSha } : {}),
+    };
+    const putWf = await ghFetch(
+      `/repos/${username}/${REPO_NAME}/contents/${DAILY_ISIN_WORKFLOW_PATH}`,
+      cleanToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify(putBody),
+      }
+    );
+    if (putWf.ok) {
+      cloudCronActive = true;
+      // Trigger immediate first cloud run in background
+      await ghFetch(
+        `/repos/${username}/${REPO_NAME}/actions/workflows/daily-isin-nav.yml/dispatches`,
+        cleanToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ref: branch }),
+        }
+      ).catch(() => {});
+    }
+  } catch (_) {
+    cloudCronActive = false;
+  }
+
   // 6. Create (or reuse existing) Secret Encrypted Gist for database sync
   step('Cifrando tus datos con AES-256 y creando almacén privado...');
   const existingCfg = getCloudConfig();
@@ -543,6 +698,8 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
     password: cleanPass,
     username,
     pagesUrl,
+    branch,
+    cloudCronActive,
     configuredAt: new Date().toISOString(),
   };
 
@@ -550,4 +707,23 @@ export async function setupOneClickMobileCloud({ token, password, currentPayload
   setCloudDirty(false);
   step('¡Listo! Sincronización cifrada activada.');
   return finalConfig;
+}
+
+export async function triggerCloudNavWorkflowNow(config) {
+  const cfg = config || getCloudConfig();
+  if (!cfg || !cfg.token || !cfg.username) {
+    throw new Error('Conecta primero la sincronización en la nube.');
+  }
+  const resp = await ghFetch(
+    `/repos/${cfg.username}/${REPO_NAME}/actions/workflows/daily-isin-nav.yml/dispatches`,
+    cfg.token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ref: cfg.branch || 'main' }),
+    }
+  );
+  if (!resp.ok) {
+    throw new Error('Tu token necesita el permiso "workflow" para lanzar el robot en GitHub Actions.');
+  }
+  return true;
 }

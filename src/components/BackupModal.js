@@ -1,4 +1,4 @@
-// iPhone 17 Pro Encrypted Cloud Sync Wizard + Automatic Disk Persistence & CSV/JSON Center
+// iPhone 17 Pro Encrypted Cloud Sync Wizard + 24/7 Autonomous Cloud ISIN Robot + CSV/JSON Center
 import { h, useState, useMemo } from '../lib/ui.js';
 import {
   exportFullJSONBackup,
@@ -17,12 +17,14 @@ import {
   resetAllData,
   getCurrentFullPayload,
   syncWithCloudNow,
+  syncAutomaticIsinNavs,
   isLocalPCServer,
 } from '../db/database.js';
 import {
   getCloudConfig,
   saveCloudConfig,
   setupOneClickMobileCloud,
+  triggerCloudNavWorkflowNow,
   buildConnectionCode,
   parseConnectionCode,
 } from '../db/cloudSync.js';
@@ -34,6 +36,8 @@ export function BackupView({ state, autoSave, showToast }) {
   const [publishing, setPublishing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
   const [lastPublishedAt, setLastPublishedAt] = useState('');
+  const [upgradeTokenInput, setUpgradeTokenInput] = useState('');
+  const [runningCloudRobot, setRunningCloudRobot] = useState(false);
   const [pasteCode, setPasteCode] = useState('');
   const [connectingCode, setConnectingCode] = useState(false);
 
@@ -79,10 +83,16 @@ export function BackupView({ state, autoSave, showToast }) {
       setCloudCfg(cfg);
       setGhToken(cfg.token);
       setEncPassword(cfg.password);
+      setUpgradeTokenInput('');
       await syncWithCloudNow({ pushBack: true });
       const timeStr = new Date().toTimeString().slice(0, 8);
       setLastPublishedAt(timeStr);
-      showToast('¡Nueva versión subida! Espera ~45 s y abre la app en tu iPhone.', 'good');
+      showToast(
+        cfg.cloudCronActive
+          ? '¡App y Robot 24/7 en la nube activados! Espera ~45 s para tu iPhone.'
+          : '¡App subida! Añade el permiso workflow abajo si quieres activar el Robot 24/7 con el PC apagado.',
+        'good'
+      );
     } catch (err) {
       showToast(err.message || 'No se pudo completar la subida.', 'danger');
     } finally {
@@ -121,6 +131,7 @@ export function BackupView({ state, autoSave, showToast }) {
       const ok = await syncWithCloudNow({ pushBack: false });
       if (ok) {
         setPasteCode('');
+        await syncAutomaticIsinNavs({ force: true });
         showToast('¡Dispositivo conectado y sincronizado con éxito!', 'good');
       } else {
         showToast('Código guardado, pero revisa tu conexión a internet o contraseña.', 'warn');
@@ -202,11 +213,11 @@ export function BackupView({ state, autoSave, showToast }) {
       h(
         'div',
         null,
-        h('h1', { className: 'page-title' }, '📱 Sincronización iPhone 17 Pro, Autoguardado y CSV'),
+        h('h1', { className: 'page-title' }, 'Sincronización iPhone 17 Pro y Robot ISIN 24/7'),
         h(
           'p',
           { className: 'page-subtitle' },
-          'Usa la aplicación desde tu iPhone en cualquier lugar con 5G (incluso con el PC apagado) sin perder jamás un dato.'
+          'Usa la aplicación desde cualquier lugar con 5G y mantén tus fondos actualizados incluso con el ordenador apagado.'
         )
       ),
       cloudCfg
@@ -217,8 +228,9 @@ export function BackupView({ state, autoSave, showToast }) {
               className: 'btn btn-primary',
               onClick: async () => {
                 const ok = await syncWithCloudNow({ pushBack: true });
+                await syncAutomaticIsinNavs({ force: true });
                 showToast(
-                  ok ? 'Sincronizado con la nube cifrada ahora mismo.' : 'Sin conexión temporal; se sincronizará al volver.',
+                  ok ? 'Sincronizado con la nube cifrada y precios ISIN verificados.' : 'Sin conexión temporal; se sincronizará al volver.',
                   ok ? 'good' : 'warn'
                 );
               },
@@ -240,14 +252,13 @@ export function BackupView({ state, autoSave, showToast }) {
           ? h(
               'div',
               null,
-              h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, '📱 Activar Aplicación en tu iPhone 17 Pro (Gratis · Cifrado AES-256)'),
+              h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, '📱 Activar Aplicación en iPhone 17 Pro + Robot ISIN 24/7 (Gratis · AES-256)'),
               h(
                 'p',
                 { className: 'card-subtitle', style: { marginBottom: '14px' } },
-                'Solo necesitas una cuenta gratuita de GitHub. Tus datos financieros viajan cifrados con tu propia contraseña antes de salir de tu equipo.'
+                'Tus datos personales viajan cifrados con tu contraseña, mientras un robot en GitHub recoge los valores liquidativos públicos de tus ISINs de lunes a viernes.'
               ),
 
-              // Step 1 & Step 2 Guided Buttons
               h(
                 'div',
                 {
@@ -268,11 +279,11 @@ export function BackupView({ state, autoSave, showToast }) {
                       border: '1px solid var(--border-color)',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 1: Crea tu cuenta gratis (30 seg)'),
+                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 1: Cuenta gratuita de GitHub'),
                   h(
                     'div',
                     { style: { fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' } },
-                    'Entra en GitHub y pulsa "Continue with Google" para registrarte gratis en un clic.'
+                    'Entra en GitHub y regístrate gratis con Google.'
                   ),
                   h(
                     'a',
@@ -283,7 +294,7 @@ export function BackupView({ state, autoSave, showToast }) {
                       className: 'btn btn-sm',
                       style: { textDecoration: 'none' },
                     },
-                    '1. Abrir registro gratuito GitHub ↗'
+                    '1. Abrir GitHub ↗'
                   )
                 ),
                 h(
@@ -296,16 +307,16 @@ export function BackupView({ state, autoSave, showToast }) {
                       border: '1px solid var(--border-color)',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 2: Obtén tu llave automática (20 seg)'),
+                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 2: Generar llave con Robot 24/7'),
                   h(
                     'div',
                     { style: { fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' } },
-                    'Este botón ya deja marcados los permisos. Pon Expiration en "No expiration", baja al final, pulsa el botón verde "Generate token" y copia el código ghp_...'
+                    'Este botón ya marca repo, gist y workflow. Elige "No expiration", pulsa "Generate token" y copia el código ghp_...'
                   ),
                   h(
                     'a',
                     {
-                      href: 'https://github.com/settings/tokens/new?scopes=repo,gist&description=FinanzasPersonales',
+                      href: 'https://github.com/settings/tokens/new?scopes=repo,gist,workflow&description=FinanzasPersonales',
                       target: '_blank',
                       rel: 'noopener noreferrer',
                       className: 'btn btn-sm',
@@ -316,7 +327,6 @@ export function BackupView({ state, autoSave, showToast }) {
                 )
               ),
 
-              // Step 3 Form
               h(
                 'form',
                 { onSubmit: handlePublishAndActivate, className: 'form-grid' },
@@ -326,7 +336,7 @@ export function BackupView({ state, autoSave, showToast }) {
                   h(
                     'div',
                     { className: 'field' },
-                    h('label', null, 'Paso 3A: Pega aquí el código de GitHub (empieza por ghp_...)'),
+                    h('label', null, 'Paso 3A: Código de GitHub (ghp_...)'),
                     h('input', {
                       type: 'password',
                       className: 'input num',
@@ -339,11 +349,11 @@ export function BackupView({ state, autoSave, showToast }) {
                   h(
                     'div',
                     { className: 'field' },
-                    h('label', null, 'Paso 3B: Elige una contraseña personal para cifrar tus datos'),
+                    h('label', null, 'Paso 3B: Contraseña personal de cifrado'),
                     h('input', {
                       type: 'password',
                       className: 'input',
-                      placeholder: 'Mínimo 4 caracteres (solo tú la sabrás)',
+                      placeholder: 'Mínimo 4 caracteres',
                       value: encPassword,
                       onChange: (e) => setEncPassword(e.target.value),
                       required: true,
@@ -357,20 +367,19 @@ export function BackupView({ state, autoSave, showToast }) {
                   'button',
                   { type: 'submit', className: 'btn btn-primary', disabled: publishing, style: { padding: '11px' } },
                   publishing
-                    ? 'Publicando aplicación y cifrando datos...'
-                    : '🚀 Activar Nube Cifrada y Crear Enlace para mi iPhone 17 Pro'
+                    ? 'Publicando aplicación y robot 24/7...'
+                    : '🚀 Activar Nube Cifrada, Robot ISIN 24/7 y Enlace iPhone'
                 )
               )
             )
-          : // Opened on iPhone / Mobile browser without config yet: 1-field Connection Code paste!
-            h(
+          : h(
               'form',
               { onSubmit: handleConnectWithCode, className: 'form-grid' },
-              h('h3', { className: 'card-title' }, '📱 Conectar tu iPhone 17 Pro con tus Finanzas'),
+              h('h3', { className: 'card-title' }, '📱 Conectar tu iPhone 17 Pro'),
               h(
                 'p',
                 { className: 'card-subtitle' },
-                'Pega aquí una sola vez el "Código de Conexión (FP1-...)" que aparece en la pantalla de tu ordenador:'
+                'Pega una sola vez el "Código de Conexión (FP1-...)" desde tu ordenador:'
               ),
               h('input', {
                 type: 'text',
@@ -386,7 +395,7 @@ export function BackupView({ state, autoSave, showToast }) {
                 connectingCode ? 'Conectando y descifrando...' : '🔓 Conectar y Cargar mis Datos'
               )
             )
-        : // CONNECTED STATE (shows iPhone link, 1-paste Connection Code, update button & status)
+        : // CONNECTED STATE
           h(
             'div',
             null,
@@ -400,10 +409,141 @@ export function BackupView({ state, autoSave, showToast }) {
                 h(
                   'p',
                   { className: 'card-subtitle' },
-                  `Cuenta conectada: ${cloudCfg.username || 'GitHub'} · Cifrado extremo a extremo AES-256-GCM · Fusión automática sin pérdida de datos.`
+                  `Cuenta: ${cloudCfg.username || 'GitHub'} · Cifrado AES-256-GCM · Fusión automática sin pérdida de datos.`
                 )
               ),
               h('span', { className: 'badge badge-good num' }, `Sincronizado (${autoSave?.savedAt || 'activo'})`)
+            ),
+
+            // 24/7 Autonomous Cloud ISIN Robot Box
+            h(
+              'div',
+              {
+                style: {
+                  padding: '14px',
+                  borderRadius: '10px',
+                  background: 'var(--bg-elevated)',
+                  border: `1px solid ${cloudCfg.cloudCronActive ? 'var(--good)' : 'var(--border-strong)'}`,
+                  marginBottom: '12px',
+                },
+              },
+              h(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' } },
+                h('strong', null, '🤖 Robot 24/7 de Fondos por ISIN en la Nube (Sin PC ni App abierta)'),
+                cloudCfg.cloudCronActive
+                  ? h('span', { className: 'badge badge-good' }, '✓ Activo L–V automático')
+                  : h('span', { className: 'badge badge-warn' }, 'Requiere activar permiso workflow (15 s)')
+              ),
+              cloudCfg.cloudCronActive
+                ? h(
+                    'div',
+                    null,
+                    h(
+                      'p',
+                      { style: { margin: '0 0 10px', fontSize: '12.5px', color: 'var(--text-secondary)' } },
+                      'Los servidores de GitHub consultan solos de lunes a viernes (08:30 y 21:05) el Valor Liquidativo oficial de tus 3 ISINs aunque tu ordenador y tu iPhone estén apagados. Al abrir la app en cualquier dispositivo, todos los puntos diarios de la curva se completan solos.'
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'btn btn-sm',
+                        disabled: runningCloudRobot,
+                        onClick: async () => {
+                          setRunningCloudRobot(true);
+                          try {
+                            await triggerCloudNavWorkflowNow(cloudCfg);
+                            showToast('Robot lanzado en GitHub. En ~30 s publicará los últimos precios oficiales.', 'good');
+                            setTimeout(() => {
+                              syncAutomaticIsinNavs({ force: true });
+                            }, 28000);
+                          } catch (err) {
+                            showToast(err.message || 'No se pudo lanzar el robot.', 'warn');
+                          } finally {
+                            setRunningCloudRobot(false);
+                          }
+                        },
+                      },
+                      runningCloudRobot ? '⏳ Lanzando robot...' : '⚡ Ejecutar robot en la nube ahora'
+                    )
+                  )
+                : isOnPC
+                ? h(
+                    'div',
+                    null,
+                    h(
+                      'p',
+                      { style: { margin: '0 0 10px', fontSize: '12.5px', color: 'var(--text-secondary)' } },
+                      'Para que los servidores de GitHub ejecuten solos el robot diario con tu PC apagado, genera en 15 segundos una llave con la casilla "workflow" marcada (este enlace ya la marca sola; no borres la llave anterior para no tener que tocar nada en el iPhone):'
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+                      h(
+                        'a',
+                        {
+                          href: 'https://github.com/settings/tokens/new?scopes=repo,gist,workflow&description=FinanzasRobot24x7',
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          className: 'btn btn-sm',
+                          style: { textDecoration: 'none' },
+                        },
+                        '1. Abrir llave con permiso Robot 24/7 ↗'
+                      ),
+                      h('input', {
+                        type: 'password',
+                        className: 'input num',
+                        style: { flex: '1 1 200px', padding: '6px 10px' },
+                        placeholder: '2. Pega aquí la nueva llave ghp_...',
+                        value: upgradeTokenInput,
+                        onChange: (e) => setUpgradeTokenInput(e.target.value),
+                      }),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'btn btn-good btn-sm',
+                          disabled: publishing || !upgradeTokenInput.trim(),
+                          onClick: async () => {
+                            const newTok = upgradeTokenInput.trim();
+                            setGhToken(newTok);
+                            setPublishing(true);
+                            setProgressMsg('Instalando Robot 24/7 en GitHub Actions...');
+                            try {
+                              const currentPayload = await getCurrentFullPayload();
+                              const cfg = await setupOneClickMobileCloud({
+                                token: newTok,
+                                password: cloudCfg.password,
+                                currentPayload,
+                                onProgress: (msg) => setProgressMsg(msg),
+                              });
+                              setCloudCfg(cfg);
+                              setUpgradeTokenInput('');
+                              await syncWithCloudNow({ pushBack: true });
+                              setLastPublishedAt(new Date().toTimeString().slice(0, 8));
+                              showToast(
+                                cfg.cloudCronActive
+                                  ? '¡Robot 24/7 activado en los servidores de GitHub!'
+                                  : 'Revisa que la casilla "workflow" quedó marcada al generar el código.',
+                                cfg.cloudCronActive ? 'good' : 'warn'
+                              );
+                            } catch (err) {
+                              showToast(err.message || 'Error activando el robot.', 'danger');
+                            } finally {
+                              setPublishing(false);
+                            }
+                          },
+                        },
+                        '✓ Activar Robot 24/7'
+                      )
+                    )
+                  )
+                : h(
+                    'p',
+                    { style: { margin: 0, fontSize: '12px', color: 'var(--text-secondary)' } },
+                    'Activa el permiso "workflow" una sola vez desde tu PC para dejar el robot corriendo 24/7 en GitHub.'
+                  )
             ),
 
             cloudCfg.pagesUrl
@@ -418,14 +558,7 @@ export function BackupView({ state, autoSave, showToast }) {
                       marginBottom: '12px',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '6px' } }, 'Cómo dejarla instalada en tu iPhone 17 Pro (una sola vez):'),
-                  h(
-                    'ol',
-                    { style: { margin: '0 0 12px', paddingLeft: '20px', fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.65' } },
-                    h('li', null, 'Abre en ', h('strong', null, 'Safari'), ' de tu iPhone esta dirección: ', h('strong', { className: 'num' }, cloudCfg.pagesUrl), ' ', h('em', null, '(la primera vez GitHub tarda ~1 minuto en activarla)')),
-                    h('li', null, 'En Safari, pulsa el icono ', h('strong', null, 'Compartir'), ' (cuadrado con flecha hacia arriba) → ', h('strong', null, '"Añadir a pantalla de inicio"'), ' → Añadir.'),
-                    h('li', null, 'Abre el nuevo icono ', h('strong', null, 'Finanzas'), ' en tu iPhone y pega el ', h('strong', null, 'Código de Conexión'), ' de abajo (puedes enviártelo por WhatsApp o Notas). ¡Quedará conectado para siempre!')
-                  ),
+                  h('div', { style: { fontWeight: '700', marginBottom: '8px' } }, 'Enlaces de conexión para tu iPhone 17 Pro:'),
                   h(
                     'div',
                     { className: 'toolbar-group' },
@@ -436,7 +569,7 @@ export function BackupView({ state, autoSave, showToast }) {
                         className: 'btn btn-primary btn-sm',
                         onClick: () => copyText(connectionCode, 'Código de Conexión para iPhone'),
                       },
-                      '📋 Copiar Código de Conexión para iPhone'
+                      '📋 Copiar Código de Conexión'
                     ),
                     h(
                       'button',
@@ -445,7 +578,7 @@ export function BackupView({ state, autoSave, showToast }) {
                         className: 'btn btn-sm',
                         onClick: () => copyText(cloudCfg.pagesUrl, 'Dirección web del iPhone'),
                       },
-                      '🔗 Copiar dirección web Safari'
+                      '🔗 Copiar dirección Safari'
                     ),
                     magicLink
                       ? h(
@@ -470,7 +603,7 @@ export function BackupView({ state, autoSave, showToast }) {
               ? h(
                   'div',
                   { className: 'alert-box alert-info' },
-                  `✓ Nueva versión publicada a las ${lastPublishedAt}. GitHub Pages tarda unos 45-60 segundos en actualizar el servidor. Pasado un minuto, cierra del todo la app Finanzas en tu iPhone (deslizando hacia arriba) y ábrela de nuevo.`
+                  `✓ Nueva versión publicada a las ${lastPublishedAt}. Espera ~45-60 segundos y usa "🔄 Recargar última interfaz" en tu iPhone (o cierra y reabre la app).`
                 )
               : null,
 
@@ -509,7 +642,7 @@ export function BackupView({ state, autoSave, showToast }) {
                     showToast('Sincronización en nube desconectada en este dispositivo.', 'warn');
                   },
                 },
-                'Desconectar nube en este dispositivo'
+                'Desconectar nube'
               )
             )
           )
@@ -550,7 +683,7 @@ export function BackupView({ state, autoSave, showToast }) {
             'div',
             { style: { fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.6' } },
             h('div', null, '• Archivo local en tiempo real: ', h('strong', null, 'FinanzasPersonales/data/finanzas-datos.json')),
-            h('div', null, '• Todo lo que apuntes desde tu iPhone 17 Pro en la calle se descargará automáticamente aquí al abrir la app en tu PC.')
+            h('div', null, '• Todo lo que apuntes desde tu iPhone 17 Pro o lo que recoja el Robot ISIN 24/7 se guarda aquí automáticamente.')
           )
         )
       : null,

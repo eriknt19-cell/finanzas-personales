@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanzas-personales-v8-1798499875871';
+const CACHE_NAME = 'finanzas-personales-v9-1798538841937';
 const ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,7 @@ const ASSETS = [
   './src/domain/formatters.js',
   './src/domain/budgetEngine.js',
   './src/domain/investmentEngine.js',
+  './src/domain/isinNavService.js',
   './src/importers/fondosExcelImporter.js',
   './src/importers/backupService.js',
   './src/components/Charts.js',
@@ -28,7 +29,6 @@ self.addEventListener('install', (event) => {
     caches
       .open(CACHE_NAME)
       .then(async (cache) => {
-        // Bypass browser HTTP disk cache during install so iOS never caches stale CDN assets
         await Promise.all(
           ASSETS.map(async (asset) => {
             const req = new Request(asset, { cache: 'reload' });
@@ -55,7 +55,14 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.pathname.endsWith('/api/data') || url.hostname === 'api.github.com') return;
+  if (
+    url.pathname.endsWith('/api/data') ||
+    url.pathname.endsWith('/api/isin-nav') ||
+    url.pathname.endsWith('/nav-feed.json') ||
+    url.hostname === 'api.github.com'
+  ) {
+    return;
+  }
 
   event.respondWith(
     fetch(event.request, { cache: 'no-cache' })

@@ -4,6 +4,10 @@
 
 import { uid } from '../domain/formatters.js';
 import {
+  fetchAllIsinNavHistory,
+  computeAutoNavSnapshotsToUpsert,
+} from '../domain/isinNavService.js';
+import {
   getCloudConfig,
   consumeUrlConnectionHash,
   pullEncryptedCloudState,
@@ -80,7 +84,14 @@ let dbPromise = null;
 let initialBootDone = false;
 let cloudSyncInFlight = false;
 let cloudPushTimer = null;
+let autoNavSyncInFlight = false;
+let lastAutoNavCheckMs = 0;
+let cachedIsinNavFeed = { byIsin: {}, feedUpdatedAt: null, checkedAt: null };
 const listeners = new Set();
+
+export function getLastIsinNavFeed() {
+  return cachedIsinNavFeed;
+}
 
 export function isLocalPCServer() {
   if (typeof location === 'undefined') return false;
@@ -401,7 +412,10 @@ if (typeof window !== 'undefined') {
       const mergedFromDisk = await pullAndMergeLocalDiskIfPC();
       if (mergedFromDisk) notifyDB();
       if (getCloudConfig()) {
-        syncWithCloudNow({ pushBack: mergedFromDisk || isCloudDirty() });
+        await syncWithCloudNow({ pushBack: mergedFromDisk || isCloudDirty() });
+      }
+      if (Date.now() - lastAutoNavCheckMs > 10 * 60 * 1000) {
+        syncAutomaticIsinNavs({ silent: true });
       }
     }
   });
@@ -434,9 +448,13 @@ export async function loadAllState() {
       });
     }
 
-    // 3. If Encrypted Cloud Sync is configured (iPhone or PC), pull & two-way merge (pushing any new PC disk updates to iPhone!)
+    // 3. If Encrypted Cloud Sync is configured (iPhone or PC), pull & two-way merge, then auto-backfill ISIN NAVs!
     if (getCloudConfig()) {
-      syncWithCloudNow({ pushBack: loadedDisk || isCloudDirty() });
+      syncWithCloudNow({ pushBack: loadedDisk || isCloudDirty() }).then(() => {
+        syncAutomaticIsinNavs({ silent: true });
+      });
+    } else {
+      syncAutomaticIsinNavs({ silent: true });
     }
   }
 
@@ -587,6 +605,67 @@ export async function saveSnapshotWithItems(snapshot, items) {
   });
   await persistAndNotify();
   return snapRecord;
+}
+
+export async function saveSnapshotsBulk(upsertsList) {
+  if (!Array.isArray(upsertsList) || upsertsList.length === 0) return [];
+  const saved = [];
+  for (const entry of upsertsList) {
+    const rec = await saveSnapshotWithItems(entry.snapshot, entry.items);
+    saved.push(rec);
+  }
+  return saved;
+}
+
+/**
+ * Autonomous ISIN NAV Synchronizer:
+ * Pulls daily & historical NAVs from the 24/7 GitHub Pages cloud feed (and local PC proxy / direct fallback),
+ * reconstructs any missing daily points on the investment curves automatically, and syncs to disk + encrypted cloud.
+ */
+export async function syncAutomaticIsinNavs({ force = false } = {}) {
+  if (autoNavSyncInFlight) return { updatedCount: 0, busy: true };
+  if (!force && Date.now() - lastAutoNavCheckMs < 15000) {
+    return { updatedCount: 0, cached: true };
+  }
+
+  autoNavSyncInFlight = true;
+  lastAutoNavCheckMs = Date.now();
+  try {
+    const raw = await readRawIndexedDB();
+    const state = formatStateFromRaw(raw);
+    const activeWithIsin = state.funds.filter((f) => f.active !== false && f.isin);
+    if (activeWithIsin.length === 0 || state.snapshots.length === 0) {
+      return { updatedCount: 0 };
+    }
+
+    const cfg = getCloudConfig();
+    const { byIsin, feedUpdatedAt } = await fetchAllIsinNavHistory(state.funds, {
+      pagesUrl: cfg && cfg.pagesUrl ? cfg.pagesUrl : '',
+      isLocalPC: isLocalPCServer(),
+    });
+
+    cachedIsinNavFeed = {
+      byIsin,
+      feedUpdatedAt,
+      checkedAt: new Date().toTimeString().slice(0, 8),
+    };
+
+    const upserts = computeAutoNavSnapshotsToUpsert(state, byIsin);
+    if (upserts.length > 0) {
+      await saveSnapshotsBulk(upserts);
+    } else {
+      notifyDB();
+    }
+    return {
+      updatedCount: upserts.length,
+      feedUpdatedAt,
+      hasFeedData: Object.keys(byIsin).length > 0,
+    };
+  } catch (err) {
+    return { updatedCount: 0, error: err.message };
+  } finally {
+    autoNavSyncInFlight = false;
+  }
 }
 
 export async function deleteSnapshot(snapshotId) {

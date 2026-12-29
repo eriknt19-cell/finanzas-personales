@@ -23,16 +23,23 @@ import {
   computeRebalancePlan,
 } from '../domain/investmentEngine.js';
 import {
+  resolveFundNavForDate,
+  buildContributionUpserts,
+} from '../domain/isinNavService.js';
+import {
   analyzeFondosExcel,
   buildFinalExcelImportPayload,
 } from '../importers/fondosExcelImporter.js';
 import {
   saveFund,
   saveSnapshotWithItems,
+  saveSnapshotsBulk,
   deleteSnapshot,
   importExcelBundle,
   saveAnnualSummary,
   deleteAnnualSummary,
+  syncAutomaticIsinNavs,
+  getLastIsinNavFeed,
 } from '../db/database.js';
 import {
   PortfolioEvolutionChart,
@@ -59,8 +66,11 @@ export function InvestmentsView({
   const [rangeFilter, setRangeFilter] = useState('ALL'); // 'ALL' | '3M' | '1M' | 'YTD'
   const [portfolioChartMode, setPortfolioChartMode] = useState('eur'); // 'eur' | 'pct'
   const [selectedFundChart, setSelectedFundChart] = useState('ALL');
-  const [activeTool, setActiveTool] = useState(null); // null | 'update' | 'rebalance'
+  const [activeTool, setActiveTool] = useState(null); // null | 'contribution' | 'update' | 'rebalance'
   const [prefilledBuys, setPrefilledBuys] = useState(null);
+  const [syncingNavs, setSyncingNavs] = useState(false);
+
+  const navFeedInfo = getLastIsinNavFeed();
 
   const [snapshotModalState, setSnapshotModalState] = useState(null);
   const [showExcelModal, setShowExcelModal] = useState(false);
@@ -79,9 +89,25 @@ export function InvestmentsView({
   useEffect(() => {
     if (pendingBudgetSync && pendingBudgetSync.autoOpenModal) {
       setSubTab('overview');
-      setActiveTool('update');
+      setActiveTool('contribution');
     }
   }, [pendingBudgetSync]);
+
+  const handleRefreshIsinNavsNow = async () => {
+    setSyncingNavs(true);
+    try {
+      const res = await syncAutomaticIsinNavs({ force: true });
+      if (res.updatedCount > 0) {
+        showToast(`¡${res.updatedCount} nuevo(s) punto(s) añadidos automáticamente por ISIN!`, 'good');
+      } else if (res.hasFeedData) {
+        showToast('Valores liquidativos al día (sin nuevos cierres pendientes).', 'good');
+      } else {
+        showToast('Sin datos nuevos aún. Revisa la conexión o el Robot 24/7 en iPhone / Datos.', 'warn');
+      }
+    } finally {
+      setSyncingNavs(false);
+    }
+  };
 
   const filteredTimeline = useMemo(() => {
     const tl = invData.timeline;
@@ -135,25 +161,40 @@ export function InvestmentsView({
           'p',
           { className: 'page-subtitle' },
           latest
-            ? `Última foto ${formatDateES(latest.date)} · ${invData.timeline.length} registros`
+            ? `Última foto ${formatDateES(latest.date)} · ${invData.timeline.length} puntos · ● Precios ISIN automáticos${
+                navFeedInfo.checkedAt ? ` (${navFeedInfo.checkedAt})` : ''
+              }`
             : 'Importa tu Excel histórico o añade tus fondos para empezar.'
         )
       ),
       h(
         'div',
         { className: 'toolbar-group' },
-        funds.length > 0
+        funds.length > 0 && latest
           ? h(
               'button',
               {
                 type: 'button',
-                className: `btn ${activeTool === 'update' ? '' : 'btn-primary'}`,
+                className: `btn ${activeTool === 'contribution' ? '' : 'btn-primary'}`,
                 onClick: () => {
                   setSubTab('overview');
-                  setActiveTool(activeTool === 'update' ? null : 'update');
+                  setActiveTool(activeTool === 'contribution' ? null : 'contribution');
                 },
               },
-              activeTool === 'update' ? '▲ Cerrar actualizador' : '⚡ Actualizar valores'
+              activeTool === 'contribution' ? '▲ Cerrar aportación' : '➕ Registrar aportación'
+            )
+          : null,
+        funds.length > 0 && latest
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'btn',
+                disabled: syncingNavs,
+                onClick: handleRefreshIsinNavsNow,
+                title: 'Consultar últimos valores liquidativos oficiales por ISIN',
+              },
+              syncingNavs ? '⏳ ISIN...' : '🔄 Precios ISIN'
             )
           : null,
         funds.length > 0
@@ -168,6 +209,20 @@ export function InvestmentsView({
                 },
               },
               '⚖ Rebalancear'
+            )
+          : null,
+        funds.length > 0
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: `btn ${activeTool === 'update' ? 'btn-primary' : ''}`,
+                onClick: () => {
+                  setSubTab('overview');
+                  setActiveTool(activeTool === 'update' ? null : 'update');
+                },
+              },
+              activeTool === 'update' ? '▲ Cerrar tabla' : '✎ Valores'
             )
           : null,
         h(
@@ -320,6 +375,20 @@ export function InvestmentsView({
                     : h('div', { className: 'kpi-meta' }, 'Foto inicial')
                 )
               )
+            : null,
+
+          // Tool 0: 1-Step Contribution Registration (Only Fund + Date + Amount needed!)
+          activeTool === 'contribution' && latest
+            ? h(QuickContributionPanel, {
+                funds,
+                timeline: invData.timeline,
+                byIsin: navFeedInfo.byIsin,
+                pendingBudgetSync,
+                onClearBudgetSync,
+                onSuggestBudgetAllocation,
+                onClose: () => setActiveTool(null),
+                showToast,
+              })
             : null,
 
           // Tool 1: Inline Daily NAV Updater
@@ -858,6 +927,260 @@ export function InvestmentsView({
           showToast,
         })
       : null
+  );
+}
+
+/**
+ * 1-Step Contribution Panel: User only specifies Fund + Date + Amount (€)!
+ * Automatically resolves official ISIN NAV, computes new shares, marks ◆ on curve,
+ * and forward-propagates across any newer auto-snapshots.
+ */
+function QuickContributionPanel({
+  funds,
+  timeline,
+  byIsin,
+  pendingBudgetSync,
+  onClearBudgetSync,
+  onSuggestBudgetAllocation,
+  onClose,
+  showToast,
+}) {
+  const activeFunds = useMemo(() => funds.filter((f) => f.active !== false), [funds]);
+  const [fundId, setFundId] = useState(() => (activeFunds[0] ? activeFunds[0].id : ''));
+  const [date, setDate] = useState(() =>
+    pendingBudgetSync && pendingBudgetSync.date ? pendingBudgetSync.date : todayISO()
+  );
+  const [amountStr, setAmountStr] = useState(() =>
+    pendingBudgetSync && pendingBudgetSync.amount
+      ? String(pendingBudgetSync.amount).replace('.', ',')
+      : ''
+  );
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [customNavStr, setCustomNavStr] = useState('');
+  const [customSharesStr, setCustomSharesStr] = useState('');
+
+  const selectedFund = activeFunds.find((f) => f.id === fundId) || activeFunds[0];
+  const autoNavInfo = useMemo(
+    () =>
+      selectedFund
+        ? resolveFundNavForDate(selectedFund, date, byIsin, timeline)
+        : { valor: 0, source: 'none' },
+    [selectedFund, date, byIsin, timeline]
+  );
+
+  const amountNum = round2(parseFlexibleNumber(amountStr) || 0);
+  const customNavNum = round4(parseFlexibleNumber(customNavStr));
+  const customSharesNum = round4(parseFlexibleNumber(customSharesStr));
+
+  const effectiveNav =
+    Number.isFinite(customNavNum) && customNavNum > 0 ? customNavNum : autoNavInfo.valor;
+  const previewShares =
+    Number.isFinite(customSharesNum) && customSharesNum > 0
+      ? customSharesNum
+      : amountNum > 0 && effectiveNav > 0
+      ? round4(amountNum / effectiveNav)
+      : 0;
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const res = buildContributionUpserts({
+        funds,
+        timeline,
+        byIsin,
+        fundId: selectedFund.id,
+        date,
+        amountEUR: amountNum,
+        overrideNav: Number.isFinite(customNavNum) && customNavNum > 0 ? customNavNum : null,
+        overrideAddedShares:
+          Number.isFinite(customSharesNum) && customSharesNum > 0 ? customSharesNum : null,
+        linkedTransactionId: pendingBudgetSync ? pendingBudgetSync.transactionId : null,
+      });
+
+      const savedList = await saveSnapshotsBulk(res.upserts);
+      const primarySaved = savedList[0];
+
+      showToast(
+        `Aportación registrada: +${formatEUR(res.addAmount)} (+${formatShares(res.addedShares)} part.) en ${selectedFund.name.split(' ')[0]}.`,
+        'good'
+      );
+
+      if (pendingBudgetSync) {
+        onClearBudgetSync();
+      } else if (primarySaved && onSuggestBudgetAllocation) {
+        onSuggestBudgetAllocation({
+          snapshotId: primarySaved.id,
+          date,
+          amount: res.addAmount,
+        });
+      }
+      if (onClose) onClose();
+    } catch (err) {
+      showToast(err.message || 'Revisa los datos de la aportación.', 'danger');
+    }
+  };
+
+  return h(
+    'div',
+    {
+      className: 'card',
+      style: { marginBottom: '16px', borderLeft: '4px solid var(--good)' },
+    },
+    h(
+      'div',
+      { className: 'card-header' },
+      h(
+        'div',
+        null,
+        h('h3', { className: 'card-title' }, '➕ Registrar Nueva Aportación a un Fondo'),
+        h(
+          'p',
+          { className: 'card-subtitle' },
+          'Solo indica el fondo, la fecha y el importe en euros: las participaciones y la curva se calculan solas con el Valor Liquidativo por ISIN.'
+        )
+      ),
+      onClose
+        ? h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
+        : null
+    ),
+    h(
+      'form',
+      { onSubmit: handleSubmit, className: 'form-grid' },
+      h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' } },
+        h(
+          'div',
+          { className: 'field' },
+          h('label', null, 'Fondo'),
+          h(
+            'select',
+            {
+              className: 'select',
+              value: selectedFund ? selectedFund.id : '',
+              onChange: (e) => setFundId(e.target.value),
+            },
+            activeFunds.map((f) => h('option', { key: f.id, value: f.id }, f.name))
+          )
+        ),
+        h(
+          'div',
+          { className: 'field' },
+          h('label', null, 'Fecha de ejecución'),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '4px' } },
+            h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setDate(shiftISODate(date, -1)) }, '◀'),
+            h('input', {
+              type: 'date',
+              className: 'input num',
+              value: date,
+              onChange: (e) => setDate(e.target.value),
+              required: true,
+            }),
+            h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setDate(shiftISODate(date, 1)) }, '▶')
+          )
+        ),
+        h(
+          'div',
+          { className: 'field' },
+          h('label', null, 'Importe aportado (€)'),
+          h('input', {
+            type: 'text',
+            inputMode: 'decimal',
+            className: 'input num',
+            style: { fontWeight: '800' },
+            placeholder: 'Ej: 150,00',
+            value: amountStr,
+            onChange: (e) => setAmountStr(e.target.value),
+            required: true,
+          })
+        )
+      ),
+
+      // Live Automatic NAV & Shares Calculation Preview
+      h(
+        'div',
+        {
+          className: 'num',
+          style: {
+            padding: '10px 12px',
+            borderRadius: '8px',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-color)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '12.5px',
+          },
+        },
+        h(
+          'div',
+          null,
+          'NAV aplicado: ',
+          h('strong', null, effectiveNav > 0 ? formatNAV(effectiveNav) : '—'),
+          amountNum > 0 && previewShares > 0
+            ? [
+                ' → Participaciones a sumar: ',
+                h('strong', { className: 'text-good' }, `+${formatShares(previewShares)} part.`),
+              ]
+            : null
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            onClick: () => setShowAdvanced(!showAdvanced),
+          },
+          showAdvanced ? 'Ocultar ajuste exacto ▲' : '⚙ Ajustar NAV/part. de MyInvestor'
+        )
+      ),
+
+      showAdvanced
+        ? h(
+            'div',
+            { className: 'form-row' },
+            h(
+              'div',
+              { className: 'field' },
+              h('label', null, 'Valor liquidativo exacto de compra (opcional)'),
+              h('input', {
+                type: 'text',
+                inputMode: 'decimal',
+                className: 'input num',
+                placeholder: effectiveNav > 0 ? String(effectiveNav).replace('.', ',') : 'Auto',
+                value: customNavStr,
+                onChange: (e) => setCustomNavStr(e.target.value),
+              })
+            ),
+            h(
+              'div',
+              { className: 'field' },
+              h('label', null, 'Participaciones exactas asignadas (opcional)'),
+              h('input', {
+                type: 'text',
+                inputMode: 'decimal',
+                className: 'input num',
+                placeholder: previewShares > 0 ? String(previewShares).replace('.', ',') : 'Auto',
+                value: customSharesStr,
+                onChange: (e) => setCustomSharesStr(e.target.value),
+              })
+            )
+          )
+        : null,
+
+      h(
+        'div',
+        { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } },
+        onClose
+          ? h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancelar')
+          : null,
+        h('button', { type: 'submit', className: 'btn btn-primary' }, '✓ Guardar Aportación y Marcar en Curva')
+      )
+    )
   );
 }
 

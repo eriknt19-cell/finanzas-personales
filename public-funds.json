@@ -1,0 +1,19 @@
+{
+  "funds": [
+    {
+      "isin": "IE00BYX5NX33",
+      "name": "Fidelity MSCI World Index Fund P-ACC-EUR",
+      "morningstarId": "0P0001CLDK"
+    },
+    {
+      "isin": "IE0007987708",
+      "name": "Vanguard European Stock Index Fund EUR Acc",
+      "morningstarId": "0P00000RQ8"
+    },
+    {
+      "isin": "IE000QAZP7L2",
+      "name": "iShares Emerging Markets Index Fund (IE) Acc EUR clase S",
+      "morningstarId": "0P0001XF3Z"
+    }
+  ]
+}
