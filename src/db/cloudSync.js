@@ -84,7 +84,10 @@ function buildSeedNavFeedFromPayload(payload, existingFeed = null) {
     }
     const dateBySnapId = new Map();
     for (const sn of payload.snapshots) {
-      if (sn && sn.id && sn.date) dateBySnapId.set(sn.id, sn.date);
+      // Only seed from original excel/manual/contribution snapshots, not carried-forward auto-isin snapshots
+      if (sn && sn.id && sn.date && sn.source !== 'auto-isin') {
+        dateBySnapId.set(sn.id, sn.date);
+      }
     }
     for (const it of payload.snapshotItems || []) {
       const isin = isinByFundId.get(it.fundId);

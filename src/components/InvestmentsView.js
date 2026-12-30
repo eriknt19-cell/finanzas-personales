@@ -45,6 +45,7 @@ import {
   PortfolioEvolutionChart,
   FundEvolutionChart,
   PortfolioDonutChart,
+  DailyMarketGainChart,
 } from './Charts.js';
 
 function shiftISODate(iso, deltaDays) {
@@ -244,7 +245,7 @@ export function InvestmentsView({
         h(
           'button',
           { type: 'button', className: subTab === 'history' ? 'active' : '', onClick: () => setSubTab('history') },
-          `Historial (${invData.timeline.length})`
+          `📅 Registro Diario (${invData.timeline.length})`
         ),
         h(
           'button',
@@ -257,7 +258,7 @@ export function InvestmentsView({
           `Fondos (${funds.length})`
         )
       ),
-      subTab === 'overview' && invData.timeline.length > 0
+      (subTab === 'overview' || subTab === 'history') && invData.timeline.length > 0
         ? h(
             'div',
             { className: 'segmented' },
@@ -507,7 +508,7 @@ export function InvestmentsView({
           latest
             ? h(
                 'div',
-                { className: 'card' },
+                { className: 'card', style: { marginBottom: '16px' } },
                 h(
                   'div',
                   { className: 'card-header' },
@@ -615,7 +616,7 @@ export function InvestmentsView({
                                   h(
                                     'span',
                                     { className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
-                                    formatSignedEUR(it.efectoMercadoEUR)
+                                    `${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
                                   ),
                                   Math.abs(it.nuevaAportacionEUR) > 0.005
                                     ? h('div', { style: { fontSize: '11px', color: 'var(--invest-color)' } }, `Ap. ${formatSignedEUR(it.nuevaAportacionEUR)}`)
@@ -629,168 +630,40 @@ export function InvestmentsView({
                   )
                 )
               )
+            : null,
+
+          // Inline Daily P&L & Rise/Fall Register right on Overview (latest 8 sessions + 1-click full log)
+          latest
+            ? h(DailyGainLossRegisterPanel, {
+                timeline: filteredTimeline,
+                maxRows: 8,
+                expandedSnapId,
+                setExpandedSnapId,
+                onEditSnapshot: (snap) => setSnapshotModalState({ mode: 'edit', snapshot: snap }),
+                onDeleteSnapshot: async (snap) => {
+                  await deleteSnapshot(snap.id);
+                  showToast(`Registro del ${formatDateES(snap.date)} eliminado.`, 'good');
+                },
+                onOpenFullLog: () => setSubTab('history'),
+              })
             : null
         )
       : null,
 
-    // TAB 2: SNAPSHOT HISTORY
+    // TAB 2: FULL DAILY GAIN/LOSS & RISE/FALL REGISTER
     subTab === 'history'
-      ? h(
-          'div',
-          { className: 'card' },
-          h(
-            'div',
-            { className: 'card-header' },
-            h(
-              'div',
-              null,
-              h('h3', { className: 'card-title' }, 'Historial de Fotos'),
-              h('p', { className: 'card-subtitle' }, 'Pulsa una fecha para ver el desglose o editarla.')
-            )
-          ),
-          invData.timeline.length === 0
-            ? h('div', { className: 'empty-state' }, 'No hay snapshots guardados.')
-            : h(
-                'div',
-                { className: 'table-wrap' },
-                h(
-                  'table',
-                  { className: 'data-table mobile-cards' },
-                  h(
-                    'thead',
-                    null,
-                    h(
-                      'tr',
-                      null,
-                      h('th', null, 'Fecha'),
-                      h('th', { className: 'text-right' }, 'Aportado'),
-                      h('th', { className: 'text-right' }, 'Valor Total'),
-                      h('th', { className: 'text-right' }, 'Ganancia'),
-                      h('th', { className: 'text-right' }, 'Aportación'),
-                      h('th', { className: 'text-right' }, 'Efecto Mercado'),
-                      h('th', { className: 'text-right' }, 'Acciones')
-                    )
-                  ),
-                  h(
-                    'tbody',
-                    null,
-                    invData.timeline
-                      .slice()
-                      .reverse()
-                      .map((snap) => {
-                        const isOpen = expandedSnapId === snap.id;
-                        return [
-                          h(
-                            'tr',
-                            {
-                              key: snap.id,
-                              style: { cursor: 'pointer' },
-                              onClick: () => setExpandedSnapId(isOpen ? null : snap.id),
-                            },
-                            h(
-                              'td',
-                              { 'data-label': 'Fecha', className: 'num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
-                              `${isOpen ? '▼' : '▶'} ${formatDateES(snap.date)}`
-                            ),
-                            h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(snap.aportado)),
-                            h('td', { 'data-label': 'Valor Total', className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(snap.total)),
-                            h(
-                              'td',
-                              { 'data-label': 'Ganancia', className: `text-right num ${snap.ganancia >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } },
-                              `${formatSignedEUR(snap.ganancia)} (${formatSignedPct(snap.rentabilidadPct)})`
-                            ),
-                            h(
-                              'td',
-                              { 'data-label': 'Aportación', className: 'text-right num' },
-                              snap.hasPrev && Math.abs(snap.nuevaAportacionEUR) > 0.005
-                                ? h('span', { className: 'badge badge-accent' }, formatSignedEUR(snap.nuevaAportacionEUR))
-                                : h('span', { className: 'text-muted' }, '0,00 €')
-                            ),
-                            h(
-                              'td',
-                              {
-                                'data-label': 'Mercado',
-                                className: `text-right num ${
-                                  !snap.hasPrev ? 'text-muted' : snap.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger'
-                                }`,
-                                style: { fontWeight: '600' },
-                              },
-                              snap.hasPrev
-                                ? `${formatSignedEUR(snap.efectoMercadoEUR)} (${formatSignedPct(snap.efectoMercadoPct)})`
-                                : 'Inicial'
-                            ),
-                            h(
-                              'td',
-                              { 'data-label': 'Acciones', className: 'text-right', onClick: (e) => e.stopPropagation() },
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'btn btn-ghost btn-sm',
-                                  onClick: () => setSnapshotModalState({ mode: 'edit', snapshot: snap }),
-                                },
-                                'Editar'
-                              ),
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'btn btn-ghost btn-sm text-danger',
-                                  onClick: async () => {
-                                    await deleteSnapshot(snap.id);
-                                    showToast(`Foto del ${formatDateES(snap.date)} eliminada.`, 'good');
-                                  },
-                                },
-                                '✕'
-                              )
-                            )
-                          ),
-                          isOpen
-                            ? h(
-                                'tr',
-                                { key: `${snap.id}_detail` },
-                                h(
-                                  'td',
-                                  { colSpan: '7', className: 'mobile-full-cell', style: { background: 'var(--bg-elevated)', padding: '12px 16px' } },
-                                  h(
-                                    'div',
-                                    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' } },
-                                    snap.items.map((it) =>
-                                      h(
-                                        'div',
-                                        {
-                                          key: it.fundId,
-                                          className: 'num',
-                                          style: {
-                                            padding: '10px 12px',
-                                            borderRadius: '8px',
-                                            background: 'var(--bg-surface)',
-                                            border: '1px solid var(--border-color)',
-                                            borderLeft: `3px solid ${it.fund.color}`,
-                                            fontSize: '12px',
-                                          },
-                                        },
-                                        h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, it.fund.name),
-                                        h('div', null, `NAV: ${formatNAV(it.valor)} · P. Medio: ${formatNAV(it.precioMedioCompra)}`),
-                                        h('div', null, `Part.: ${formatShares(it.participaciones)}`),
-                                        h('div', null, `Aportado: ${formatEUR(it.aportado)} · Total: `, h('strong', null, formatEUR(it.total))),
-                                        h(
-                                          'div',
-                                          { className: it.ganancia >= 0 ? 'text-good' : 'text-danger' },
-                                          `Ganancia: ${formatSignedEUR(it.ganancia)} (${formatSignedPct(it.rentabilidadPct)})`
-                                        )
-                                      )
-                                    )
-                                  )
-                                )
-                              )
-                            : null,
-                        ];
-                      })
-                  )
-                )
-              )
-        )
+      ? h(DailyGainLossRegisterPanel, {
+          timeline: filteredTimeline,
+          maxRows: null,
+          expandedSnapId,
+          setExpandedSnapId,
+          onEditSnapshot: (snap) => setSnapshotModalState({ mode: 'edit', snapshot: snap }),
+          onDeleteSnapshot: async (snap) => {
+            await deleteSnapshot(snap.id);
+            showToast(`Registro del ${formatDateES(snap.date)} eliminado.`, 'good');
+          },
+          onOpenFullLog: null,
+        })
       : null,
 
     // TAB 3: ANNUAL SUMMARY 2024-2026
@@ -927,6 +800,407 @@ export function InvestmentsView({
           showToast,
         })
       : null
+  );
+}
+
+/**
+ * BBVA-Style Daily Gain/Loss & Rise/Fall Log ("Registro Diario de Subidas, Bajadas y Dinero Ganado/Perdido")
+ * Shows day-by-day market P&L in € and %, per-fund daily breakdown, automatic 21:00 capture stamp, and daily P&L chart.
+ */
+function DailyGainLossRegisterPanel({
+  timeline,
+  maxRows = null,
+  expandedSnapId,
+  setExpandedSnapId,
+  onEditSnapshot,
+  onDeleteSnapshot,
+  onOpenFullLog,
+}) {
+  const sessionsWithDelta = useMemo(
+    () => (timeline || []).filter((s) => s.hasPrev),
+    [timeline]
+  );
+
+  const stats = useMemo(() => {
+    let netMarketEUR = 0;
+    let upDays = 0;
+    let downDays = 0;
+    let bestSession = null;
+    let worstSession = null;
+
+    for (const s of sessionsWithDelta) {
+      netMarketEUR = round2(netMarketEUR + s.efectoMercadoEUR);
+      if (s.efectoMercadoEUR > 0.005) upDays += 1;
+      else if (s.efectoMercadoEUR < -0.005) downDays += 1;
+      if (!bestSession || s.efectoMercadoEUR > bestSession.efectoMercadoEUR) bestSession = s;
+      if (!worstSession || s.efectoMercadoEUR < worstSession.efectoMercadoEUR) worstSession = s;
+    }
+
+    return { netMarketEUR, upDays, downDays, bestSession, worstSession };
+  }, [sessionsWithDelta]);
+
+  const reversedAll = useMemo(() => (timeline || []).slice().reverse(), [timeline]);
+  const visibleRows = maxRows ? reversedAll.slice(0, maxRows) : reversedAll;
+
+  const formatCaptureHint = (snap) => {
+    if (snap.source !== 'auto-isin') return null;
+    if (snap.createdAt) {
+      const d = new Date(Number(snap.createdAt));
+      if (!Number.isNaN(d.getTime())) {
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        return `Capturado ${dd}/${mm}`;
+      }
+    }
+    return 'Auto 21h';
+  };
+
+  return h(
+    'div',
+    null,
+    // Summary KPIs when viewing full Daily Register tab
+    !maxRows && sessionsWithDelta.length > 0
+      ? h(
+          'div',
+          { className: 'kpi-grid' },
+          h(
+            'div',
+            { className: 'kpi-card' },
+            h('div', { className: 'kpi-label' }, 'Resultado Mercado (Rango)'),
+            h(
+              'div',
+              { className: `kpi-value num ${stats.netMarketEUR >= 0 ? 'text-good' : 'text-danger'}` },
+              formatSignedEUR(stats.netMarketEUR)
+            ),
+            h('div', { className: 'kpi-meta' }, `En ${sessionsWithDelta.length} cierres registrados`)
+          ),
+          h(
+            'div',
+            { className: 'kpi-card' },
+            h('div', { className: 'kpi-label' }, 'Sesiones Subida vs Bajada'),
+            h(
+              'div',
+              { className: 'kpi-value num' },
+              h('span', { className: 'text-good' }, `${stats.upDays} ▲`),
+              ' · ',
+              h('span', { className: 'text-danger' }, `${stats.downDays} ▼`)
+            ),
+            h(
+              'div',
+              { className: 'kpi-meta num' },
+              `${formatPct((stats.upDays / Math.max(1, sessionsWithDelta.length)) * 100)} cierres en positivo`
+            )
+          ),
+          h(
+            'div',
+            { className: 'kpi-card' },
+            h('div', { className: 'kpi-label' }, 'Mejor Día'),
+            h(
+              'div',
+              { className: 'kpi-value num text-good' },
+              stats.bestSession ? formatSignedEUR(stats.bestSession.efectoMercadoEUR) : '0,00 €'
+            ),
+            h(
+              'div',
+              { className: 'kpi-meta num' },
+              stats.bestSession
+                ? `${formatDateES(stats.bestSession.date)} (${formatSignedPct(stats.bestSession.efectoMercadoPct)})`
+                : '—'
+            )
+          ),
+          h(
+            'div',
+            { className: 'kpi-card' },
+            h('div', { className: 'kpi-label' }, 'Mayor Bajada Diaria'),
+            h(
+              'div',
+              { className: 'kpi-value num text-danger' },
+              stats.worstSession && stats.worstSession.efectoMercadoEUR < 0
+                ? formatSignedEUR(stats.worstSession.efectoMercadoEUR)
+                : '0,00 €'
+            ),
+            h(
+              'div',
+              { className: 'kpi-meta num' },
+              stats.worstSession && stats.worstSession.efectoMercadoEUR < 0
+                ? `${formatDateES(stats.worstSession.date)} (${formatSignedPct(stats.worstSession.efectoMercadoPct)})`
+                : 'Sin caídas en rango'
+            )
+          )
+        )
+      : null,
+
+    h(
+      'div',
+      { className: 'card' },
+      h(
+        'div',
+        { className: 'card-header' },
+        h(
+          'div',
+          null,
+          h(
+            'h3',
+            { className: 'card-title' },
+            maxRows
+              ? '📅 Registro Diario: Subidas, Bajadas y Ganancia/Pérdida por Día'
+              : `📅 Registro Diario Completo (${reversedAll.length} cierres)`
+          ),
+          h(
+            'p',
+            { className: 'card-subtitle' },
+            'Cada noche (L–V ~21:05) se añade el cierre oficial (D+1 de las gestoras), separando el dinero ganado/perdido por mercado de tus aportaciones.'
+          )
+        ),
+        onOpenFullLog && reversedAll.length > maxRows
+          ? h(
+              'button',
+              { type: 'button', className: 'btn btn-sm', onClick: onOpenFullLog },
+              `Ver los ${reversedAll.length} días →`
+            )
+          : null
+      ),
+
+      // Visual Daily Gain / Loss Bar Chart
+      sessionsWithDelta.length > 0
+        ? h(
+            'div',
+            { style: { marginBottom: '16px' } },
+            h(DailyMarketGainChart, { timeline })
+          )
+        : null,
+
+      visibleRows.length === 0
+        ? h('div', { className: 'empty-state' }, 'No hay cierres diarios guardados todavía.')
+        : h(
+            'div',
+            { className: 'table-wrap' },
+            h(
+              'table',
+              { className: 'data-table mobile-cards' },
+              h(
+                'thead',
+                null,
+                h(
+                  'tr',
+                  null,
+                  h('th', null, 'Fecha Valor'),
+                  h('th', { className: 'text-right' }, 'Ganado / Perdido Día'),
+                  h('th', { className: 'text-right' }, 'Subida / Bajada %'),
+                  h('th', null, 'Detalle Diario por Fondo'),
+                  h('th', { className: 'text-right' }, 'Saldo Cartera'),
+                  h('th', { className: 'text-right' }, 'Ganancia Acum.'),
+                  h('th', { className: 'text-right' }, 'Acciones')
+                )
+              ),
+              h(
+                'tbody',
+                null,
+                visibleRows.map((snap) => {
+                  const isOpen = expandedSnapId === snap.id;
+                  const isUp = snap.efectoMercadoEUR >= 0;
+                  const captureLabel = formatCaptureHint(snap);
+
+                  return [
+                    h(
+                      'tr',
+                      {
+                        key: snap.id,
+                        style: { cursor: 'pointer' },
+                        onClick: () => setExpandedSnapId(isOpen ? null : snap.id),
+                      },
+                      // 1. Date + Auto/Contribution Badges
+                      h(
+                        'td',
+                        { 'data-label': 'Fecha Valor', className: 'num', style: { whiteSpace: 'nowrap' } },
+                        h(
+                          'div',
+                          { style: { fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                          `${isOpen ? '▼' : '▶'} ${formatDateES(snap.date)}`
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px' } },
+                          snap.source === 'auto-isin'
+                            ? h('span', { className: 'badge badge-accent', style: { fontSize: '10px' } }, `🤖 ${captureLabel || 'Auto ISIN'}`)
+                            : null,
+                          snap.hasPrev && Math.abs(snap.nuevaAportacionEUR) > 0.005
+                            ? h('span', { className: 'badge badge-neutral', style: { fontSize: '10px' } }, `◆ Compra ${formatSignedEUR(snap.nuevaAportacionEUR)}`)
+                            : null
+                        )
+                      ),
+
+                      // 2. Money Gained / Lost That Day (€)
+                      h(
+                        'td',
+                        {
+                          'data-label': 'Ganado / Perdido Día',
+                          className: `text-right num ${!snap.hasPrev ? 'text-muted' : isUp ? 'text-good' : 'text-danger'}`,
+                          style: { fontWeight: '800', fontSize: '14px', whiteSpace: 'nowrap' },
+                        },
+                        snap.hasPrev ? formatSignedEUR(snap.efectoMercadoEUR) : 'Inicio'
+                      ),
+
+                      // 3. Daily Market Rise / Fall (%)
+                      h(
+                        'td',
+                        { 'data-label': 'Subida / Bajada %', className: 'text-right num', style: { whiteSpace: 'nowrap' } },
+                        snap.hasPrev
+                          ? h(
+                              'span',
+                              { className: `badge ${isUp ? 'badge-good' : 'badge-danger'}` },
+                              `${isUp ? '▲ ' : '▼ '}${formatSignedPct(snap.efectoMercadoPct)}`
+                            )
+                          : h('span', { className: 'text-muted' }, '—')
+                      ),
+
+                      // 4. Per-Fund Daily Breakdown Pills
+                      h(
+                        'td',
+                        { 'data-label': 'Por Fondos', className: 'num' },
+                        snap.hasPrev
+                          ? h(
+                              'div',
+                              { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', justifyContent: 'flex-start' } },
+                              snap.items.map((it) =>
+                                h(
+                                  'span',
+                                  {
+                                    key: it.fundId,
+                                    style: {
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      fontSize: '11.5px',
+                                      padding: '2px 7px',
+                                      borderRadius: '6px',
+                                      background: 'var(--bg-elevated)',
+                                      border: '1px solid var(--border-color)',
+                                    },
+                                  },
+                                  h('span', { className: 'legend-dot', style: { background: it.fund.color, width: '7px', height: '7px' } }),
+                                  h('span', { style: { color: 'var(--text-secondary)' } }, it.fund.name.split(' ')[0]),
+                                  h(
+                                    'strong',
+                                    {
+                                      className:
+                                        Math.abs(it.efectoMercadoEUR) < 0.005
+                                          ? 'text-muted'
+                                          : it.efectoMercadoEUR > 0
+                                          ? 'text-good'
+                                          : 'text-danger',
+                                    },
+                                    formatSignedEUR(it.efectoMercadoEUR)
+                                  )
+                                )
+                              )
+                            )
+                          : h('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'Punto base inicial')
+                      ),
+
+                      // 5. Closing Portfolio Balance
+                      h(
+                        'td',
+                        { 'data-label': 'Saldo Cartera', className: 'text-right num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
+                        formatEUR(snap.total)
+                      ),
+
+                      // 6. Cumulative Total Gain up to that day
+                      h(
+                        'td',
+                        {
+                          'data-label': 'Ganancia Acum.',
+                          className: `text-right num ${snap.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
+                          style: { fontWeight: '600', whiteSpace: 'nowrap' },
+                        },
+                        `${formatSignedEUR(snap.ganancia)} (${formatSignedPct(snap.rentabilidadPct)})`
+                      ),
+
+                      // 7. Actions
+                      h(
+                        'td',
+                        { 'data-label': 'Acciones', className: 'text-right', style: { whiteSpace: 'nowrap' }, onClick: (e) => e.stopPropagation() },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'btn btn-ghost btn-sm',
+                            onClick: () => onEditSnapshot(snap),
+                          },
+                          'Editar'
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'btn btn-ghost btn-sm text-danger',
+                            onClick: () => onDeleteSnapshot(snap),
+                          },
+                          '✕'
+                        )
+                      )
+                    ),
+
+                    // Expanded Fund-by-Fund NAV & Euro Detail Card
+                    isOpen
+                      ? h(
+                          'tr',
+                          { key: `${snap.id}_detail` },
+                          h(
+                            'td',
+                            { colSpan: '7', className: 'mobile-full-cell', style: { background: 'var(--bg-elevated)', padding: '12px 16px' } },
+                            h(
+                              'div',
+                              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px' } },
+                              snap.items.map((it) =>
+                                h(
+                                  'div',
+                                  {
+                                    key: it.fundId,
+                                    className: 'num',
+                                    style: {
+                                      padding: '10px 12px',
+                                      borderRadius: '8px',
+                                      background: 'var(--bg-surface)',
+                                      border: '1px solid var(--border-color)',
+                                      borderLeft: `3px solid ${it.fund.color}`,
+                                      fontSize: '12px',
+                                    },
+                                  },
+                                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, it.fund.name),
+                                  h(
+                                    'div',
+                                    {
+                                      style: { fontWeight: '700', marginBottom: '3px' },
+                                      className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger',
+                                    },
+                                    `En el día: ${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
+                                  ),
+                                  h(
+                                    'div',
+                                    { style: { color: 'var(--text-secondary)' } },
+                                    it.prevValor
+                                      ? `NAV: ${formatNAV(it.prevValor)} → ${formatNAV(it.valor)}`
+                                      : `NAV: ${formatNAV(it.valor)}`
+                                  ),
+                                  h('div', null, `Part.: ${formatShares(it.participaciones)} · Total: `, h('strong', null, formatEUR(it.total))),
+                                  h(
+                                    'div',
+                                    { className: it.ganancia >= 0 ? 'text-good' : 'text-danger' },
+                                    `Ganancia acum.: ${formatSignedEUR(it.ganancia)} (${formatSignedPct(it.rentabilidadPct)})`
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      : null,
+                  ];
+                })
+              )
+            )
+          )
+    )
   );
 }
 

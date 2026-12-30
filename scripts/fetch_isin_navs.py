@@ -198,7 +198,14 @@ def merge_fund_points(existing_map, new_points):
             if ratio > 1.55 or ratio < 0.45:
                 continue
         prev_for_day = merged.get(iso)
-        if prev_for_day is None or decimal_places(price) >= decimal_places(prev_for_day):
+        same_rounded_quote = (
+            prev_for_day is not None and abs(round(float(price), 2) - round(float(prev_for_day), 2)) < 0.001
+        )
+        if (
+            prev_for_day is None
+            or not same_rounded_quote
+            or decimal_places(price) >= decimal_places(prev_for_day)
+        ):
             merged[iso] = round(float(price), 4)
             ref_price = merged[iso]
 

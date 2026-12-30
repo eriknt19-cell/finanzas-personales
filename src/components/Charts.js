@@ -1021,6 +1021,194 @@ export function FundEvolutionChart({ funds, timeline, selectedFundId }) {
 }
 
 /**
+ * Chart B4: Registro Visual Diario de Ganancias y Pérdidas de Mercado (€ y % por sesión)
+ * Strictly shows pure market gain/loss (`efectoMercadoEUR`), excluding new cash contributions.
+ */
+export function DailyMarketGainChart({ timeline }) {
+  const [hoverIdx, setHoverIdx] = useState(null);
+
+  const sessions = (timeline || []).filter((s) => s.hasPrev);
+  if (sessions.length === 0) {
+    return h('div', { className: 'empty-state' }, 'Se necesitan al menos 2 cierres para calcular variaciones diarias.');
+  }
+
+  const W = 760;
+  const H = 220;
+  const padL = 62;
+  const padR = 18;
+  const padT = 18;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const vals = sessions.map((s) => s.efectoMercadoEUR);
+  const maxAbs = Math.max(2, ...vals.map((v) => Math.abs(v)) * 1.12);
+  const { min, max, ticks } = computeNiceTicks(
+    Math.min(0, ...vals) < 0 ? -maxAbs : 0,
+    Math.max(0, ...vals) > 0 ? maxAbs : 2,
+    5
+  );
+
+  const slotW = plotW / sessions.length;
+  const barW = Math.max(4, Math.min(26, slotW * 0.64));
+  const xCenter = (i) => padL + slotW * i + slotW / 2;
+  const yAt = (v) => padT + plotH - ((v - min) / Math.max(1e-6, max - min)) * plotH;
+  const zeroY = yAt(0);
+  const labelStep = Math.max(1, Math.ceil(sessions.length / 8));
+
+  const updateIdxFromClientX = (svgEl, clientX) => {
+    const rect = svgEl.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * W;
+    const rawIdx = Math.floor((relX - padL) / slotW);
+    setHoverIdx(Math.max(0, Math.min(sessions.length - 1, rawIdx)));
+  };
+
+  const hovered = hoverIdx !== null && sessions[hoverIdx] ? sessions[hoverIdx] : null;
+
+  return h(
+    'div',
+    { className: 'chart-container' },
+    h(
+      'svg',
+      {
+        viewBox: `0 0 ${W} ${H}`,
+        className: 'chart-svg',
+        onMouseMove: (e) => updateIdxFromClientX(e.currentTarget, e.clientX),
+        onTouchStart: (e) => e.touches && e.touches[0] && updateIdxFromClientX(e.currentTarget, e.touches[0].clientX),
+        onTouchMove: (e) => e.touches && e.touches[0] && updateIdxFromClientX(e.currentTarget, e.touches[0].clientX),
+        onMouseLeave: () => setHoverIdx(null),
+      },
+      ticks.map((tk) =>
+        h(
+          'g',
+          { key: `dtk_${tk}` },
+          h('line', {
+            x1: padL,
+            x2: W - padR,
+            y1: yAt(tk),
+            y2: yAt(tk),
+            stroke: tk === 0 ? 'var(--border-strong)' : 'var(--chart-grid)',
+            'stroke-width': tk === 0 ? '1.5' : '1',
+            'stroke-dasharray': tk === 0 ? '' : '3 3',
+          }),
+          h(
+            'text',
+            { x: padL - 8, y: yAt(tk) + 4, 'text-anchor': 'end', fill: 'var(--chart-axis)', 'font-size': '10.5' },
+            `${tk > 0 ? '+' : ''}${tk.toLocaleString('es-ES')} €`
+          )
+        )
+      ),
+      sessions.map((s, i) => {
+        const val = s.efectoMercadoEUR;
+        const isUp = val >= 0;
+        const yVal = yAt(val);
+        const topY = isUp ? yVal : zeroY;
+        const barH = Math.max(2, Math.abs(zeroY - yVal));
+
+        return h(
+          'g',
+          {
+            key: `dbar_${s.id}`,
+            onClick: () => setHoverIdx(hoverIdx === i ? null : i),
+            style: { cursor: 'pointer' },
+          },
+          h('rect', {
+            x: padL + slotW * i,
+            y: padT,
+            width: slotW,
+            height: plotH,
+            fill: hoverIdx === i ? 'var(--bg-subtle)' : 'transparent',
+            opacity: '0.5',
+          }),
+          h('rect', {
+            x: xCenter(i) - barW / 2,
+            y: topY,
+            width: barW,
+            height: barH,
+            rx: '3',
+            fill: isUp ? 'var(--good)' : 'var(--danger)',
+            opacity: hoverIdx === i ? '1' : '0.85',
+          }),
+          i % labelStep === 0 || i === sessions.length - 1
+            ? h(
+                'text',
+                {
+                  x: xCenter(i),
+                  y: H - 8,
+                  'text-anchor': i === 0 ? 'start' : i === sessions.length - 1 ? 'end' : 'middle',
+                  fill: 'var(--chart-axis)',
+                  'font-size': '10.5',
+                },
+                formatDateES(s.date).slice(0, 5)
+              )
+            : null
+        );
+      })
+    ),
+    hovered
+      ? h(
+          'div',
+          {
+            className: 'chart-tooltip num',
+            style: {
+              top: '10px',
+              left: hoverIdx > sessions.length * 0.55 ? '68px' : 'auto',
+              right: hoverIdx > sessions.length * 0.55 ? 'auto' : '22px',
+            },
+          },
+          h(
+            'div',
+            { style: { fontWeight: '700', marginBottom: '5px', display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+            h('span', null, `Cierre ${formatDateES(hovered.date)}`),
+            hovered.source === 'auto-isin'
+              ? h('span', { className: 'badge badge-accent' }, 'Auto 21h')
+              : null
+          ),
+          h(
+            'div',
+            { style: { fontSize: '13px', marginBottom: '5px' } },
+            'Resultado del día: ',
+            h(
+              'strong',
+              { className: hovered.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger' },
+              `${formatSignedEUR(hovered.efectoMercadoEUR)} (${formatSignedPct(hovered.efectoMercadoPct)})`
+            )
+          ),
+          hovered.items.map((it) =>
+            h(
+              'div',
+              { key: it.fundId, style: { display: 'flex', justifyContent: 'space-between', gap: '10px', fontSize: '11.5px' } },
+              h(
+                'span',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                h('span', { className: 'legend-dot', style: { background: it.fund.color } }),
+                it.fund.name.split(' ')[0]
+              ),
+              h(
+                'span',
+                { className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
+                `${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
+              )
+            )
+          ),
+          h(
+            'div',
+            { style: { marginTop: '5px', paddingTop: '5px', borderTop: '1px solid var(--border-color)', fontSize: '11.5px' } },
+            `Saldo al cierre: `,
+            h('strong', null, formatEUR(hovered.total))
+          )
+        )
+      : null,
+    h(
+      'div',
+      { className: 'chart-legend' },
+      h('span', { className: 'legend-item' }, h('span', { className: 'legend-dot', style: { background: 'var(--good)' } }), 'Día con ganancia (€ ganados por subida)'),
+      h('span', { className: 'legend-item' }, h('span', { className: 'legend-dot', style: { background: 'var(--danger)' } }), 'Día con pérdida (€ restados por bajada)')
+    )
+  );
+}
+
+/**
  * Chart B3: Distribución Actual de la Cartera (Interactive SVG Donut)
  */
 export function PortfolioDonutChart({ latestSnapshot }) {
