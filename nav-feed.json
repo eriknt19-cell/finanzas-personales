@@ -1,6 +1,19 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T09:26:30Z",
+  "updatedAt": "2026-12-30T09:30:05Z",
+  "sources": {
+    "IE00BYX5NX33": [
+      "yahoo(61)",
+      "quefondos"
+    ],
+    "IE0007987708": [
+      "yahoo(60)",
+      "quefondos"
+    ],
+    "IE000QAZP7L2": [
+      "yahoo(59)"
+    ]
+  },
   "byIsin": {
     "IE000QAZP7L2": {
       "2026-07-06": 13.799,
