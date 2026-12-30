@@ -1041,8 +1041,8 @@ export function DailyMarketGainChart({ timeline }) {
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const vals = sessions.map((s) => s.efectoMercadoEUR);
-  const maxAbs = Math.max(2, ...vals.map((v) => Math.abs(v)) * 1.12);
+  const vals = sessions.map((s) => Number(s.efectoMercadoEUR) || 0);
+  const maxAbs = Math.max(2, ...vals.map((v) => Math.abs(v) * 1.12));
   const { min, max, ticks } = computeNiceTicks(
     Math.min(0, ...vals) < 0 ? -maxAbs : 0,
     Math.max(0, ...vals) > 0 ? maxAbs : 2,
