@@ -1,4 +1,5 @@
-// iPhone 17 Pro Encrypted Cloud Sync Wizard + 24/7 Autonomous Cloud ISIN Robot + CSV/JSON Center
+// Pestaña Secundaria: iPhone 17 Pro Encrypted Cloud Sync + Robot ISIN 24/7 + Copia CSV/JSON
+// Limpieza visual, indicadores discretos y zona destructiva aislada al final con confirmación explícita ("BORRAR").
 import { h, useState, useMemo } from '../lib/ui.js';
 import {
   exportFullJSONBackup,
@@ -43,7 +44,10 @@ export function BackupView({ state, autoSave, showToast }) {
 
   const [jsonPreview, setJsonPreview] = useState(null);
   const [restoreMode, setRestoreMode] = useState('replace');
-  const [confirmReset, setConfirmReset] = useState(false);
+
+  // Isolated explicit destructive confirmation state
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetConfirmWord, setResetConfirmWord] = useState('');
 
   const isOnPC = isLocalPCServer();
   const connectionCode = useMemo(() => buildConnectionCode(cloudCfg), [cloudCfg]);
@@ -204,6 +208,8 @@ export function BackupView({ state, autoSave, showToast }) {
     }
   };
 
+  const isResetUnlocked = resetConfirmWord.trim().toUpperCase() === 'BORRAR';
+
   return h(
     'div',
     null,
@@ -213,11 +219,11 @@ export function BackupView({ state, autoSave, showToast }) {
       h(
         'div',
         null,
-        h('h1', { className: 'page-title' }, 'Sincronización iPhone 17 Pro y Robot ISIN 24/7'),
+        h('h1', { className: 'page-title' }, 'iPhone, Sincronización y Datos'),
         h(
           'p',
           { className: 'page-subtitle' },
-          'Usa la aplicación desde cualquier lugar con 5G y mantén tus fondos actualizados incluso con el ordenador apagado.'
+          'Sincronización cifrada AES-256-GCM, Robot ISIN 24/7 en la nube y copias CSV / JSON.'
         )
       ),
       cloudCfg
@@ -225,17 +231,19 @@ export function BackupView({ state, autoSave, showToast }) {
             'button',
             {
               type: 'button',
-              className: 'btn btn-primary',
+              className: 'btn btn-primary btn-sm',
               onClick: async () => {
                 const ok = await syncWithCloudNow({ pushBack: true });
                 await syncAutomaticIsinNavs({ force: true });
                 showToast(
-                  ok ? 'Sincronizado con la nube cifrada y precios ISIN verificados.' : 'Sin conexión temporal; se sincronizará al volver.',
+                  ok
+                    ? 'Sincronizado con la nube cifrada y precios ISIN verificados.'
+                    : 'Sin conexión temporal; se sincronizará al volver.',
                   ok ? 'good' : 'warn'
                 );
               },
             },
-            '↻ Sincronizar Ahora'
+            '↻ Sincronizar ahora'
           )
         : null
     ),
@@ -243,20 +251,17 @@ export function BackupView({ state, autoSave, showToast }) {
     // SECTION 1: IPHONE 17 PRO + ENCRYPTED CLOUD SYNC WIZARD
     h(
       'div',
-      {
-        className: 'card',
-        style: { marginBottom: '18px', borderLeft: '4px solid var(--accent)' },
-      },
+      { className: 'card', style: { marginBottom: '20px' } },
       !cloudCfg
         ? isOnPC
           ? h(
               'div',
               null,
-              h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, '📱 Activar Aplicación en iPhone 17 Pro + Robot ISIN 24/7 (Gratis · AES-256)'),
+              h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Activar sincronización en iPhone + Robot ISIN 24/7 (AES-256)'),
               h(
                 'p',
-                { className: 'card-subtitle', style: { marginBottom: '14px' } },
-                'Tus datos personales viajan cifrados con tu contraseña, mientras un robot en GitHub recoge los valores liquidativos públicos de tus ISINs de lunes a viernes.'
+                { className: 'card-subtitle', style: { marginBottom: '16px' } },
+                'Tus datos personales viajan cifrados con tu contraseña, mientras un flujo en GitHub recoge los valores liquidativos públicos de tus ISINs de lunes a viernes.'
               ),
 
               h(
@@ -265,7 +270,7 @@ export function BackupView({ state, autoSave, showToast }) {
                   style: {
                     display: 'grid',
                     gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                    gap: '12px',
+                    gap: '14px',
                     marginBottom: '16px',
                   },
                 },
@@ -273,17 +278,17 @@ export function BackupView({ state, autoSave, showToast }) {
                   'div',
                   {
                     style: {
-                      padding: '12px 14px',
+                      padding: '14px 16px',
                       borderRadius: '10px',
                       background: 'var(--bg-elevated)',
                       border: '1px solid var(--border-color)',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 1: Cuenta gratuita de GitHub'),
+                  h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, 'Paso 1 · Cuenta gratuita de GitHub'),
                   h(
                     'div',
-                    { style: { fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' } },
-                    'Entra en GitHub y regístrate gratis con Google.'
+                    { style: { fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '10px' } },
+                    'Entra en GitHub y regístrate gratis si aún no tienes cuenta.'
                   ),
                   h(
                     'a',
@@ -301,17 +306,17 @@ export function BackupView({ state, autoSave, showToast }) {
                   'div',
                   {
                     style: {
-                      padding: '12px 14px',
+                      padding: '14px 16px',
                       borderRadius: '10px',
                       background: 'var(--bg-elevated)',
                       border: '1px solid var(--border-color)',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, 'Paso 2: Generar llave con Robot 24/7'),
+                  h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, 'Paso 2 · Generar llave con Robot 24/7'),
                   h(
                     'div',
-                    { style: { fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' } },
-                    'Este botón ya marca repo, gist y workflow. Elige "No expiration", pulsa "Generate token" y copia el código ghp_...'
+                    { style: { fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '10px' } },
+                    'Marca repo, gist y workflow. Elige "No expiration", pulsa "Generate token" y copia ghp_...'
                   ),
                   h(
                     'a',
@@ -336,7 +341,7 @@ export function BackupView({ state, autoSave, showToast }) {
                   h(
                     'div',
                     { className: 'field' },
-                    h('label', null, 'Paso 3A: Código de GitHub (ghp_...)'),
+                    h('label', null, 'Código de GitHub (ghp_...)'),
                     h('input', {
                       type: 'password',
                       className: 'input num',
@@ -349,7 +354,7 @@ export function BackupView({ state, autoSave, showToast }) {
                   h(
                     'div',
                     { className: 'field' },
-                    h('label', null, 'Paso 3B: Contraseña personal de cifrado'),
+                    h('label', null, 'Contraseña personal de cifrado'),
                     h('input', {
                       type: 'password',
                       className: 'input',
@@ -361,21 +366,21 @@ export function BackupView({ state, autoSave, showToast }) {
                   )
                 ),
                 publishing
-                  ? h('div', { className: 'alert-box alert-info', style: { marginBottom: 0 } }, `⏳ ${progressMsg}`)
+                  ? h('div', { className: 'alert-box alert-info', style: { marginBottom: 0 } }, `Publicando: ${progressMsg}`)
                   : null,
                 h(
                   'button',
-                  { type: 'submit', className: 'btn btn-primary', disabled: publishing, style: { padding: '11px' } },
+                  { type: 'submit', className: 'btn btn-primary', disabled: publishing, style: { padding: '10px 14px' } },
                   publishing
-                    ? 'Publicando aplicación y robot 24/7...'
-                    : '🚀 Activar Nube Cifrada, Robot ISIN 24/7 y Enlace iPhone'
+                    ? 'Publicando aplicación...'
+                    : 'Activar nube cifrada y Robot ISIN 24/7'
                 )
               )
             )
           : h(
               'form',
               { onSubmit: handleConnectWithCode, className: 'form-grid' },
-              h('h3', { className: 'card-title' }, '📱 Conectar tu iPhone 17 Pro'),
+              h('h3', { className: 'card-title' }, 'Conectar tu iPhone'),
               h(
                 'p',
                 { className: 'card-subtitle' },
@@ -391,8 +396,8 @@ export function BackupView({ state, autoSave, showToast }) {
               }),
               h(
                 'button',
-                { type: 'submit', className: 'btn btn-primary', disabled: connectingCode, style: { padding: '11px' } },
-                connectingCode ? 'Conectando y descifrando...' : '🔓 Conectar y Cargar mis Datos'
+                { type: 'submit', className: 'btn btn-primary', disabled: connectingCode, style: { padding: '10px 14px' } },
+                connectingCode ? 'Conectando y descifrando...' : 'Conectar y cargar mis datos'
               )
             )
         : // CONNECTED STATE
@@ -401,18 +406,27 @@ export function BackupView({ state, autoSave, showToast }) {
             null,
             h(
               'div',
-              { className: 'card-header', style: { marginBottom: '10px' } },
+              { className: 'card-header', style: { marginBottom: '14px' } },
               h(
                 'div',
                 null,
-                h('h3', { className: 'card-title text-good' }, '✓ Sincronización Cifrada iPhone + PC Activada'),
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+                  h('span', { className: 'status-dot' }),
+                  h('h3', { className: 'card-title' }, 'Sincronización cifrada iPhone + PC activa')
+                ),
                 h(
                   'p',
                   { className: 'card-subtitle' },
-                  `Cuenta: ${cloudCfg.username || 'GitHub'} · Cifrado AES-256-GCM · Fusión automática sin pérdida de datos.`
+                  `Cuenta: ${cloudCfg.username || 'GitHub'} · AES-256-GCM · Fusión automática sin pérdida de datos.`
                 )
               ),
-              h('span', { className: 'badge badge-good num' }, `Sincronizado (${autoSave?.savedAt || 'activo'})`)
+              h(
+                'span',
+                { className: 'num text-muted', style: { fontSize: '12px' } },
+                autoSave?.savedAt ? `Guardado ${autoSave.savedAt}` : 'Sincronizado'
+              )
             ),
 
             // 24/7 Autonomous Cloud ISIN Robot Box
@@ -420,20 +434,30 @@ export function BackupView({ state, autoSave, showToast }) {
               'div',
               {
                 style: {
-                  padding: '14px',
+                  padding: '14px 16px',
                   borderRadius: '10px',
                   background: 'var(--bg-elevated)',
-                  border: `1px solid ${cloudCfg.cloudCronActive ? 'var(--good)' : 'var(--border-strong)'}`,
-                  marginBottom: '12px',
+                  border: '1px solid var(--border-color)',
+                  marginBottom: '14px',
                 },
               },
               h(
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' } },
-                h('strong', null, '🤖 Robot 24/7 de Fondos por ISIN en la Nube (Sin PC ni App abierta)'),
-                cloudCfg.cloudCronActive
-                  ? h('span', { className: 'badge badge-good' }, '✓ Activo L–V automático')
-                  : h('span', { className: 'badge badge-warn' }, 'Requiere activar permiso workflow (15 s)')
+                h(
+                  'div',
+                  { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: '600' } },
+                  h('span', { className: `status-dot ${cloudCfg.cloudCronActive ? '' : 'warn'}` }),
+                  'Robot 24/7 de Fondos por ISIN en la Nube'
+                ),
+                h(
+                  'span',
+                  {
+                    className: cloudCfg.cloudCronActive ? 'text-good' : 'text-warn',
+                    style: { fontSize: '12px', fontWeight: '600' },
+                  },
+                  cloudCfg.cloudCronActive ? 'Activo L–V automático' : 'Requiere permiso workflow'
+                )
               ),
               cloudCfg.cloudCronActive
                 ? h(
@@ -442,7 +466,7 @@ export function BackupView({ state, autoSave, showToast }) {
                     h(
                       'p',
                       { style: { margin: '0 0 10px', fontSize: '12.5px', color: 'var(--text-secondary)' } },
-                      'Los servidores de GitHub consultan solos de lunes a viernes (08:30 y 21:05) el Valor Liquidativo oficial de tus 3 ISINs aunque tu ordenador y tu iPhone estén apagados. Al abrir la app en cualquier dispositivo, todos los puntos diarios de la curva se completan solos.'
+                      'GitHub consulta de lunes a viernes (08:30 y 21:05) el Valor Liquidativo oficial de tus 3 ISINs aunque tu PC e iPhone estén apagados.'
                     ),
                     h(
                       'button',
@@ -465,7 +489,7 @@ export function BackupView({ state, autoSave, showToast }) {
                           }
                         },
                       },
-                      runningCloudRobot ? '⏳ Lanzando robot...' : '⚡ Ejecutar robot en la nube ahora'
+                      runningCloudRobot ? 'Lanzando robot...' : 'Ejecutar robot en la nube ahora'
                     )
                   )
                 : isOnPC
@@ -475,7 +499,7 @@ export function BackupView({ state, autoSave, showToast }) {
                     h(
                       'p',
                       { style: { margin: '0 0 10px', fontSize: '12.5px', color: 'var(--text-secondary)' } },
-                      'Para que los servidores de GitHub ejecuten solos el robot diario con tu PC apagado, genera en 15 segundos una llave con la casilla "workflow" marcada (este enlace ya la marca sola; no borres la llave anterior para no tener que tocar nada en el iPhone):'
+                      'Genera una llave con la casilla "workflow" marcada para que GitHub ejecute el robot diario con tu PC apagado:'
                     ),
                     h(
                       'div',
@@ -489,13 +513,13 @@ export function BackupView({ state, autoSave, showToast }) {
                           className: 'btn btn-sm',
                           style: { textDecoration: 'none' },
                         },
-                        '1. Abrir llave con permiso Robot 24/7 ↗'
+                        '1. Abrir llave Robot 24/7 ↗'
                       ),
                       h('input', {
                         type: 'password',
                         className: 'input num',
                         style: { flex: '1 1 200px', padding: '6px 10px' },
-                        placeholder: '2. Pega aquí la nueva llave ghp_...',
+                        placeholder: '2. Pega la nueva llave ghp_...',
                         value: upgradeTokenInput,
                         onChange: (e) => setUpgradeTokenInput(e.target.value),
                       }),
@@ -503,7 +527,7 @@ export function BackupView({ state, autoSave, showToast }) {
                         'button',
                         {
                           type: 'button',
-                          className: 'btn btn-good btn-sm',
+                          className: 'btn btn-primary btn-sm',
                           disabled: publishing || !upgradeTokenInput.trim(),
                           onClick: async () => {
                             const newTok = upgradeTokenInput.trim();
@@ -535,7 +559,7 @@ export function BackupView({ state, autoSave, showToast }) {
                             }
                           },
                         },
-                        '✓ Activar Robot 24/7'
+                        'Activar Robot 24/7'
                       )
                     )
                   )
@@ -551,14 +575,14 @@ export function BackupView({ state, autoSave, showToast }) {
                   'div',
                   {
                     style: {
-                      padding: '14px',
+                      padding: '14px 16px',
                       borderRadius: '10px',
                       background: 'var(--bg-elevated)',
                       border: '1px solid var(--border-color)',
-                      marginBottom: '12px',
+                      marginBottom: '14px',
                     },
                   },
-                  h('div', { style: { fontWeight: '700', marginBottom: '8px' } }, 'Enlaces de conexión para tu iPhone 17 Pro:'),
+                  h('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } }, 'Enlaces de conexión para tu iPhone:'),
                   h(
                     'div',
                     { className: 'toolbar-group' },
@@ -566,10 +590,10 @@ export function BackupView({ state, autoSave, showToast }) {
                       'button',
                       {
                         type: 'button',
-                        className: 'btn btn-primary btn-sm',
+                        className: 'btn btn-sm',
                         onClick: () => copyText(connectionCode, 'Código de Conexión para iPhone'),
                       },
-                      '📋 Copiar Código de Conexión'
+                      'Copiar código de conexión'
                     ),
                     h(
                       'button',
@@ -578,7 +602,7 @@ export function BackupView({ state, autoSave, showToast }) {
                         className: 'btn btn-sm',
                         onClick: () => copyText(cloudCfg.pagesUrl, 'Dirección web del iPhone'),
                       },
-                      '🔗 Copiar dirección Safari'
+                      'Copiar URL Safari'
                     ),
                     magicLink
                       ? h(
@@ -588,7 +612,7 @@ export function BackupView({ state, autoSave, showToast }) {
                             className: 'btn btn-sm',
                             onClick: () => copyText(magicLink, 'Enlace directo con conexión'),
                           },
-                          '⚡ Copiar enlace directo 1-clic'
+                          'Copiar enlace directo 1-clic'
                         )
                       : null
                   )
@@ -596,14 +620,14 @@ export function BackupView({ state, autoSave, showToast }) {
               : null,
 
             publishing
-              ? h('div', { className: 'alert-box alert-info' }, `⏳ ${progressMsg}`)
+              ? h('div', { className: 'alert-box alert-info' }, `Publicando: ${progressMsg}`)
               : null,
 
             lastPublishedAt
               ? h(
                   'div',
-                  { className: 'alert-box alert-info' },
-                  `✓ Nueva versión publicada a las ${lastPublishedAt}. Espera ~45-60 segundos y usa "🔄 Recargar última interfaz" en tu iPhone (o cierra y reabre la app).`
+                  { className: 'alert-box alert-info num' },
+                  `✓ Versión publicada a las ${lastPublishedAt}. Espera ~45-60 s y pulsa "Recargar última interfaz" en tu iPhone.`
                 )
               : null,
 
@@ -619,7 +643,7 @@ export function BackupView({ state, autoSave, showToast }) {
                       disabled: publishing,
                       onClick: handlePublishAndActivate,
                     },
-                    publishing ? '⏳ Subiendo mejoras...' : '⬆ Subir nuevas mejoras de la app al iPhone'
+                    publishing ? 'Subiendo mejoras...' : '⬆ Subir mejoras de la app al iPhone'
                   )
                 : null,
               h(
@@ -629,13 +653,13 @@ export function BackupView({ state, autoSave, showToast }) {
                   className: 'btn btn-sm',
                   onClick: handleForceRefreshAppUI,
                 },
-                '🔄 Recargar última interfaz en este dispositivo'
+                '↻ Recargar última interfaz'
               ),
               h(
                 'button',
                 {
                   type: 'button',
-                  className: 'btn btn-ghost btn-sm text-danger',
+                  className: 'btn btn-ghost btn-sm text-muted',
                   onClick: () => {
                     saveCloudConfig(null);
                     setCloudCfg(null);
@@ -648,12 +672,12 @@ export function BackupView({ state, autoSave, showToast }) {
           )
     ),
 
-    // SECTION 1B (On PC, also allow connecting with an existing FP1 code if re-linking)
+    // SECTION 1B: Connect with existing FP1 code on PC
     !cloudCfg && isOnPC
       ? h(
           'div',
-          { className: 'card', style: { marginBottom: '18px' } },
-          h('h4', { style: { margin: '0 0 8px', fontSize: '13.5px' } }, '¿Ya tenías un Código de Conexión (FP1-...)?'),
+          { className: 'card', style: { marginBottom: '20px' } },
+          h('h4', { style: { margin: '0 0 8px', fontSize: '13.5px' } }, '¿Ya tienes un Código de Conexión (FP1-...)?'),
           h(
             'form',
             { onSubmit: handleConnectWithCode, style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
@@ -665,7 +689,7 @@ export function BackupView({ state, autoSave, showToast }) {
               value: pasteCode,
               onChange: (e) => setPasteCode(e.target.value),
             }),
-            h('button', { type: 'submit', className: 'btn', disabled: connectingCode }, 'Conectar')
+            h('button', { type: 'submit', className: 'btn btn-sm', disabled: connectingCode }, 'Conectar')
           )
         )
       : null,
@@ -674,16 +698,18 @@ export function BackupView({ state, autoSave, showToast }) {
     isOnPC
       ? h(
           'div',
-          {
-            className: 'card',
-            style: { marginBottom: '18px', borderLeft: '4px solid var(--good)' },
-          },
-          h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, '✓ Copia Automática en el Disco Duro de tu PC'),
+          { className: 'card', style: { marginBottom: '20px' } },
           h(
             'div',
-            { style: { fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.6' } },
-            h('div', null, '• Archivo local en tiempo real: ', h('strong', null, 'FinanzasPersonales/data/finanzas-datos.json')),
-            h('div', null, '• Todo lo que apuntes desde tu iPhone 17 Pro o lo que recoja el Robot ISIN 24/7 se guarda aquí automáticamente.')
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' } },
+            h('span', { className: 'status-dot' }),
+            h('h3', { className: 'card-title' }, 'Persistencia local automática en tu PC')
+          ),
+          h(
+            'div',
+            { style: { fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.6' } },
+            h('div', null, 'Archivo local en tiempo real: ', h('strong', { className: 'num' }, 'FinanzasPersonales/data/finanzas-datos.json')),
+            h('div', null, 'Todo lo que registres desde tu móvil o capture el Robot ISIN 24/7 se respalda aquí automáticamente.')
           )
         )
       : null,
@@ -691,12 +717,12 @@ export function BackupView({ state, autoSave, showToast }) {
     // SECTION 3: CSV & JSON EXPORT / IMPORT
     h(
       'div',
-      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '18px', marginBottom: '18px' } },
+      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px', marginBottom: '12px' } },
       h(
         'div',
         { className: 'card' },
-        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Exportar / Importar Movimientos (.CSV)'),
-        h('p', { className: 'card-subtitle', style: { marginBottom: '14px' } }, `${state.transactions.length} movimientos actuales.`),
+        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Movimientos (.CSV)'),
+        h('p', { className: 'card-subtitle num', style: { marginBottom: '14px' } }, `${state.transactions.length} movimientos registrados.`),
         h(
           'div',
           { className: 'toolbar-group' },
@@ -728,8 +754,8 @@ export function BackupView({ state, autoSave, showToast }) {
       h(
         'div',
         { className: 'card' },
-        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Exportar / Importar Inversiones (.CSV / .JSON)'),
-        h('p', { className: 'card-subtitle', style: { marginBottom: '14px' } }, `${invTimeline.length} fotos de cartera actuales.`),
+        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Cartera y Copia Completa (.CSV / .JSON)'),
+        h('p', { className: 'card-subtitle num', style: { marginBottom: '14px' } }, `${invTimeline.length} sesiones de cartera registradas.`),
         h(
           'div',
           { className: 'toolbar-group' },
@@ -745,11 +771,22 @@ export function BackupView({ state, autoSave, showToast }) {
             },
             '⬇ Inversiones CSV'
           ),
+          h(
+            'label',
+            { className: 'btn btn-sm', style: { cursor: 'pointer' } },
+            '⬆ Inversiones CSV',
+            h('input', {
+              type: 'file',
+              accept: '.csv,text/csv',
+              style: { display: 'none' },
+              onChange: (e) => handleImportInvCSV(e.target.files && e.target.files[0]),
+            })
+          ),
           h('button', { type: 'button', className: 'btn btn-sm', onClick: handleExportJSON }, '⬇ Copia JSON'),
           h(
             'label',
             { className: 'btn btn-sm', style: { cursor: 'pointer' } },
-            '⬆ Cargar JSON',
+            '⬆ Restaurar JSON',
             h('input', {
               type: 'file',
               accept: '.json,application/json',
@@ -761,46 +798,157 @@ export function BackupView({ state, autoSave, showToast }) {
         jsonPreview
           ? h(
               'div',
-              { style: { marginTop: '12px', padding: '10px', borderRadius: '8px', background: 'var(--bg-elevated)' } },
-              h('div', { style: { fontSize: '12px', marginBottom: '8px' } }, `${jsonPreview.fileName}: ${jsonPreview.stats.transactions} movs, ${jsonPreview.stats.snapshots} fotos`),
+              {
+                style: {
+                  marginTop: '14px',
+                  padding: '12px',
+                  borderRadius: '8px',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-color)',
+                },
+              },
               h(
                 'div',
-                { className: 'toolbar-group' },
-                h('button', { type: 'button', className: 'btn btn-good btn-sm', onClick: handleApplyJSONRestore }, 'Confirmar'),
-                h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => setJsonPreview(null) }, 'Cancelar')
+                { className: 'num', style: { fontSize: '12px', marginBottom: '10px', fontWeight: '600' } },
+                `${jsonPreview.fileName}: ${jsonPreview.stats.transactions} movs · ${jsonPreview.stats.snapshots} sesiones`
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
+                h(
+                  'div',
+                  { className: 'segmented' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: restoreMode === 'replace' ? 'active' : '',
+                      onClick: () => setRestoreMode('replace'),
+                    },
+                    'Reemplazar'
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: restoreMode === 'merge' ? 'active' : '',
+                      onClick: () => setRestoreMode('merge'),
+                    },
+                    'Fusionar'
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'toolbar-group' },
+                  h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleApplyJSONRestore }, 'Restaurar'),
+                  h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => setJsonPreview(null) }, 'Cancelar')
+                )
               )
             )
           : null
       )
     ),
 
-    // Danger Zone Reset
+    // SECTION 4: ISOLATED DESTRUCTIVE ZONE AT THE VERY BOTTOM WITH EXPLICIT "BORRAR" CONFIRMATION
     h(
       'div',
-      { className: 'card', style: { borderColor: 'rgba(220, 38, 38, 0.3)' } },
-      h('h3', { className: 'card-title text-danger', style: { marginBottom: '4px' } }, 'Zona de Mantenimiento'),
-      h('p', { className: 'card-subtitle', style: { marginBottom: '12px' } }, 'Reinicia la base de datos local.'),
-      !confirmReset
-        ? h('button', { type: 'button', className: 'btn btn-danger btn-sm', onClick: () => setConfirmReset(true) }, 'Vaciar todos los datos')
-        : h(
+      { className: 'danger-zone-section' },
+      h(
+        'div',
+        {
+          className: 'card',
+          style: { borderColor: 'rgba(244, 63, 94, 0.24)' },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' } },
+          h(
             'div',
-            { className: 'toolbar-group' },
-            h('span', { style: { fontWeight: '600', color: 'var(--danger)' } }, '¿Seguro que deseas borrar los registros?'),
+            null,
+            h('h3', { className: 'card-title text-danger', style: { marginBottom: '2px' } }, 'Vaciar datos locales'),
             h(
-              'button',
+              'p',
+              { className: 'card-subtitle' },
+              'Acción destructiva: elimina movimientos, fondos y cierres guardados en este dispositivo.'
+            )
+          ),
+          !confirmResetOpen
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-danger btn-sm',
+                  onClick: () => {
+                    setConfirmResetOpen(true);
+                    setResetConfirmWord('');
+                  },
+                },
+                'Vaciar datos...'
+              )
+            : null
+        ),
+        confirmResetOpen
+          ? h(
+              'div',
               {
-                type: 'button',
-                className: 'btn btn-danger btn-sm',
-                onClick: async () => {
-                  await resetAllData();
-                  setConfirmReset(false);
-                  showToast('Datos reiniciados.', 'good');
+                style: {
+                  marginTop: '14px',
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid rgba(244, 63, 94, 0.28)',
                 },
               },
-              'Sí, borrar todo'
-            ),
-            h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setConfirmReset(false) }, 'Cancelar')
-          )
+              h(
+                'div',
+                { style: { fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '10px' } },
+                'Para confirmar el borrado completo, escribe ',
+                h('strong', { className: 'text-danger num' }, 'BORRAR'),
+                ' en el campo inferior:'
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+                h('input', {
+                  type: 'text',
+                  className: 'input num',
+                  style: { width: '160px', padding: '6px 10px' },
+                  placeholder: 'Escribe BORRAR',
+                  value: resetConfirmWord,
+                  onChange: (e) => setResetConfirmWord(e.target.value),
+                }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-danger btn-sm',
+                    disabled: !isResetUnlocked,
+                    onClick: async () => {
+                      if (!isResetUnlocked) return;
+                      await resetAllData();
+                      setConfirmResetOpen(false);
+                      setResetConfirmWord('');
+                      showToast('Datos locales reiniciados.', 'good');
+                    },
+                  },
+                  'Confirmar borrado definitivo'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-ghost btn-sm',
+                    onClick: () => {
+                      setConfirmResetOpen(false);
+                      setResetConfirmWord('');
+                    },
+                  },
+                  'Cancelar'
+                )
+              )
+            )
+          : null
+      )
     )
   );
 }

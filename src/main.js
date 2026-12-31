@@ -15,11 +15,16 @@ const isLocalhost =
 if ('serviceWorker' in navigator) {
   if (isLocalhost) {
     // Remove any legacy Service Worker on local PC so updates on disk appear immediately
+    const hadLocalSwController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.getRegistrations().then((regs) => {
       if (regs.length > 0) {
-        Promise.all(regs.map((r) => r.unregister())).then(() => {
+        Promise.all(regs.map((r) => r.unregister())).then(async () => {
           if ('caches' in window) {
-            caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          if (hadLocalSwController) {
+            window.location.reload();
           }
         });
       }

@@ -1,4 +1,6 @@
-// Main Application Shell: Navigation, Hybrid Disk + iPhone Cloud Auto-Save Status, Theme & Assisted Sync
+// Main Application Shell: Theme-Color Sync (#0b1120), Global Mobile Quick-Entry Trigger,
+// Hybrid Disk + iPhone Cloud Auto-Save Status, Privacy Mask & Assisted Sync
+
 import { h, useState, useEffect, useCallback } from './lib/ui.js';
 import {
   loadAllState,
@@ -10,17 +12,31 @@ import {
   isLocalPCServer,
 } from './db/database.js';
 import { getCloudConfig } from './db/cloudSync.js';
-import { BudgetView } from './components/BudgetView.js';
+import { BudgetView, QuickMovementSheet } from './components/BudgetView.js';
 import { InvestmentsView } from './components/InvestmentsView.js';
 import { ExpenseAnalyticsView } from './components/ExpenseAnalyticsView.js';
 import { BackupView } from './components/BackupModal.js';
 import { formatEUR, formatDateES, setPrivacyMask } from './domain/formatters.js';
 
+const THEME_COLORS = {
+  dark: '#0b1120',
+  light: '#f4f6fa',
+};
+
+function applyThemeToDocument(theme) {
+  const resolved = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', resolved);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', THEME_COLORS[resolved]);
+  }
+}
+
 const NAV_ITEMS = [
-  { id: 'budget', label: 'Presupuesto 50/30/20', shortLabel: '50/30/20', icon: '◐' },
-  { id: 'investments', label: 'Cartera de Fondos', shortLabel: 'Inversión', icon: '📈' },
+  { id: 'budget', label: 'Gastos 50/30/20', shortLabel: 'Gastos', icon: '◐' },
+  { id: 'investments', label: 'Cartera de Fondos', shortLabel: 'Fondos', icon: '📈' },
   { id: 'analytics', label: 'Análisis y Calendario', shortLabel: 'Análisis', icon: '📊' },
-  { id: 'backup', label: 'iPhone / Datos', shortLabel: 'iPhone', icon: '📱' },
+  { id: 'backup', label: 'iPhone / Datos', shortLabel: 'Datos', icon: '📱' },
 ];
 
 export function App() {
@@ -28,6 +44,7 @@ export function App() {
   const [autoSave, setAutoSave] = useState(getAutoSaveStatus());
   const [activeTab, setActiveTab] = useState('budget');
   const [toasts, setToasts] = useState([]);
+  const [mobileQuickSheet, setMobileQuickSheet] = useState({ open: false, editingTx: null });
 
   const now = new Date();
   const [periodFilter, setPeriodFilter] = useState({
@@ -44,7 +61,7 @@ export function App() {
     const next = await loadAllState();
     setState(next);
     setAutoSave({ ...getAutoSaveStatus() });
-    document.documentElement.setAttribute('data-theme', next.settings.theme || 'dark');
+    applyThemeToDocument(next.settings.theme || 'dark');
   }, []);
 
   useEffect(() => {
@@ -57,14 +74,14 @@ export function App() {
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
+    }, 3400);
   }, []);
 
   if (!state) {
     return h(
       'div',
       { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', color: 'var(--text-secondary)' } },
-      'Cargando tus datos sincronizados...'
+      'Cargando datos...'
     );
   }
 
@@ -74,7 +91,7 @@ export function App() {
 
   const toggleTheme = () => {
     const nextTheme = isDark ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', nextTheme);
+    applyThemeToDocument(nextTheme);
     saveSetting('theme', nextTheme);
   };
 
@@ -93,79 +110,101 @@ export function App() {
       block: 'investment',
       categoryId: invCat ? invCat.id : undefined,
       amount: pendingInvToBudget.amount,
-      concept: 'Aportación a cartera de fondos (sincronizada)',
+      concept: 'Aportación a cartera de fondos',
       linkedSnapshotId: pendingInvToBudget.snapshotId,
     });
     const dParts = pendingInvToBudget.date.split('-').map(Number);
     setPeriodFilter((pf) => ({ ...pf, year: dParts[0], month: dParts[1] }));
     setPendingInvToBudget(null);
-    showToast('Aportación vinculada y sincronizada en el 50/30/20.', 'good');
+    showToast('Aportación vinculada en 50/30/20.', 'good');
   };
 
   const hasCloud = Boolean(getCloudConfig());
   const isRemoteUnpaired = !isLocalPCServer() && !hasCloud;
+  const isOfflineQueued = autoSave.mode === 'offline-queued';
 
-  let autoSaveText = `● Autoguardado local (${autoSave.savedAt || 'activo'})`;
+  let autoSaveLabel = `Guardado (${autoSave.savedAt || 'activo'})`;
   if (autoSave.mode === 'cloud+disk') {
-    autoSaveText = `☁+💾 iPhone y PC (${autoSave.savedAt || 'sinc.'})`;
+    autoSaveLabel = `iPhone y PC (${autoSave.savedAt || 'sinc.'})`;
   } else if (autoSave.mode === 'cloud') {
-    autoSaveText = `☁ Sincronizado (${autoSave.savedAt || 'activo'})`;
-  } else if (autoSave.mode === 'disk') {
-    autoSaveText = `● Autoguardado disco (${autoSave.savedAt || 'activo'})`;
+    autoSaveLabel = `Sincronizado (${autoSave.savedAt || 'activo'})`;
   } else if (autoSave.mode === 'saving') {
-    autoSaveText = '↻ Sincronizando...';
-  } else if (autoSave.mode === 'offline-queued') {
-    autoSaveText = '● Guardado (pendiente red)';
+    autoSaveLabel = 'Sincronizando...';
+  } else if (isOfflineQueued) {
+    autoSaveLabel = 'Pendiente de red';
   }
 
   return h(
     'div',
     { className: 'app-shell' },
-    // Mobile Topbar (iPhone 17 Pro)
+    // Mobile Topbar (Clean, low-noise)
     h(
       'header',
       { className: 'mobile-topbar' },
       h(
         'div',
         { style: { display: 'flex', alignItems: 'center', gap: '9px' } },
-        h('div', { className: 'brand-logo', style: { width: '30px', height: '30px', fontSize: '13px' } }, 'FP'),
-        h('strong', null, 'Finanzas')
+        h('div', { className: 'brand-logo', style: { width: '28px', height: '28px', fontSize: '11.5px' } }, 'FP'),
+        h('strong', { style: { fontSize: '14px', letterSpacing: '-0.01em' } }, 'Finanzas Privadas')
       ),
       h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+        { style: { display: 'flex', alignItems: 'center', gap: '4px' } },
+        h(
+          'span',
+          {
+            className: 'num',
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              fontSize: '11px',
+              color: 'var(--text-muted)',
+              marginRight: '4px',
+            },
+          },
+          h('span', { className: `status-dot ${isOfflineQueued ? 'warn' : ''}` }),
+          hasCloud ? (isOfflineQueued ? 'Offline' : 'Sync') : 'Local'
+        ),
         hasCloud
           ? h(
               'button',
               {
                 type: 'button',
-                className: 'btn btn-sm',
+                className: 'icon-btn',
                 onClick: async () => {
                   const ok = await syncWithCloudNow({ pushBack: true });
                   showToast(ok ? 'Sincronizado.' : 'Guardado offline.', ok ? 'good' : 'warn');
                 },
                 title: 'Sincronizar ahora',
+                'aria-label': 'Sincronizar ahora',
               },
               '↻'
             )
           : null,
         h(
-          'span',
-          { className: `badge ${autoSave.mode === 'offline-queued' ? 'badge-warn' : 'badge-good'} num` },
-          hasCloud ? (autoSave.mode === 'offline-queued' ? '● Offline' : '☁ Sync') : '● Local'
+          'button',
+          {
+            type: 'button',
+            className: 'icon-btn',
+            onClick: togglePrivacy,
+            title: isPrivacy ? 'Mostrar importes' : 'Ocultar importes',
+            'aria-label': isPrivacy ? 'Mostrar importes' : 'Ocultar importes',
+            style: isPrivacy ? { color: 'var(--accent)' } : undefined,
+          },
+          isPrivacy ? '🙈' : '👁'
         ),
         h(
           'button',
           {
             type: 'button',
-            className: 'btn btn-sm',
-            onClick: togglePrivacy,
-            title: isPrivacy ? 'Mostrar importes' : 'Modo privacidad (ocultar €)',
-            style: isPrivacy ? { background: 'rgba(45, 204, 205, 0.28)', color: '#2dcccd' } : undefined,
+            className: 'icon-btn',
+            onClick: toggleTheme,
+            title: isDark ? 'Modo claro' : 'Modo oscuro',
+            'aria-label': isDark ? 'Modo claro' : 'Modo oscuro',
           },
-          isPrivacy ? '🙈' : '👁'
-        ),
-        h('button', { type: 'button', className: 'btn btn-sm', onClick: toggleTheme }, isDark ? '☀' : '🌙')
+          isDark ? '☀' : '🌙'
+        )
       )
     ),
 
@@ -181,7 +220,7 @@ export function App() {
           'div',
           null,
           h('div', { className: 'brand-title' }, 'Finanzas Privadas'),
-          h('div', { className: 'brand-sub' }, '50/30/20 & Fondos Indexados')
+          h('div', { className: 'brand-sub' }, '50/30/20 & Cartera')
         )
       ),
       h(
@@ -206,19 +245,22 @@ export function App() {
         { className: 'sidebar-footer' },
         h(
           'div',
-          {
-            className: 'privacy-pill num',
-            style: { justifyContent: 'space-between' },
-          },
-          h('span', null, autoSaveText),
+          { className: 'sync-status-line num' },
+          h(
+            'span',
+            { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+            h('span', { className: `status-dot ${isOfflineQueued ? 'warn' : ''}` }),
+            autoSaveLabel
+          ),
           hasCloud
             ? h(
                 'button',
                 {
                   type: 'button',
+                  className: 'icon-btn',
+                  style: { width: '22px', height: '22px' },
                   onClick: () => syncWithCloudNow({ pushBack: true }),
-                  style: { border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontWeight: '800', padding: '0 2px' },
-                  title: 'Forzar sincronización ahora',
+                  title: 'Sincronizar ahora',
                 },
                 '↻'
               )
@@ -231,18 +273,18 @@ export function App() {
             'button',
             {
               type: 'button',
-              className: 'btn',
+              className: 'btn btn-sm',
               style: {
                 flex: 1,
-                ...(isPrivacy ? { borderColor: '#2dcccd', color: '#2dcccd' } : {}),
+                ...(isPrivacy ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : {}),
               },
               onClick: togglePrivacy,
             },
-            isPrivacy ? '🙈 Mostrar €' : '👁 Privacidad'
+            isPrivacy ? '🙈 Mostrar' : '👁 Privacidad'
           ),
           h(
             'button',
-            { type: 'button', className: 'btn', style: { flex: 1 }, onClick: toggleTheme },
+            { type: 'button', className: 'btn btn-sm', style: { flex: 1 }, onClick: toggleTheme },
             isDark ? '☀ Claro' : '🌙 Oscuro'
           )
         )
@@ -253,7 +295,6 @@ export function App() {
     h(
       'main',
       { className: 'main-area' },
-      // First-time prompt when user opens the newly installed Home Screen icon on iPhone 17 Pro
       isRemoteUnpaired && activeTab !== 'backup'
         ? h(
             'div',
@@ -261,13 +302,13 @@ export function App() {
             h(
               'div',
               null,
-              h('strong', null, '📱 Conecta tu iPhone 17 Pro: '),
-              'Pega una sola vez tu Código de Conexión para cargar tus datos cifrados y activar la sincronización automática.'
+              h('strong', null, 'Conecta tu iPhone: '),
+              'Pega una sola vez tu Código de Conexión para cargar tus datos cifrados.'
             ),
             h(
               'button',
               { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => setActiveTab('backup') },
-              'Pegar Código Ahora →'
+              'Conectar →'
             )
           )
         : null,
@@ -279,10 +320,9 @@ export function App() {
             h(
               'div',
               null,
-              h('strong', null, 'Sincronización con Cartera: '),
-              `Has registrado una aportación a Inversión de `,
+              h('strong', null, 'Aportación registrada: '),
               h('strong', { className: 'num' }, formatEUR(pendingBudgetToInv.amount)),
-              ` (${formatDateES(pendingBudgetToInv.date)}). ¿Quieres actualizar ahora los valores de tus fondos?`
+              ` (${formatDateES(pendingBudgetToInv.date)}). ¿Añadir a un fondo de tu cartera?`
             ),
             h(
               'div',
@@ -297,9 +337,9 @@ export function App() {
                     setActiveTab('investments');
                   },
                 },
-                'Ir a Cartera de Fondos →'
+                'Añadir en Fondos →'
               ),
-              h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => setPendingBudgetToInv(null) }, 'Más tarde')
+              h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => setPendingBudgetToInv(null) }, 'Omitir')
             )
           )
         : null,
@@ -311,15 +351,14 @@ export function App() {
             h(
               'div',
               null,
-              h('strong', null, 'Sincronización con 50/30/20: '),
-              `Detectado incremento de capital aportado de `,
+              h('strong', null, 'Nueva compra en fondos: '),
               h('strong', { className: 'num' }, formatEUR(pendingInvToBudget.amount)),
-              ` el ${formatDateES(pendingInvToBudget.date)}. ¿Quieres registrarlo también en tu presupuesto mensual 50/30/20?`
+              ` el ${formatDateES(pendingInvToBudget.date)}. ¿Registrar también en tu 50/30/20?`
             ),
             h(
               'div',
               { className: 'toolbar-group' },
-              h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleAcceptInvToBudget }, 'Sí, registrar en 50/30/20'),
+              h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleAcceptInvToBudget }, 'Registrar en 50/30/20'),
               h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => setPendingInvToBudget(null) }, 'Omitir')
             )
           )
@@ -330,6 +369,7 @@ export function App() {
             state,
             periodFilter,
             setPeriodFilter,
+            onOpenMobileQuickSheet: (tx = null) => setMobileQuickSheet({ open: true, editingTx: tx }),
             onSuggestInvestmentSnapshot: (info) => setPendingBudgetToInv(info),
             pendingSnapshotSync: pendingInvToBudget,
             onAcceptSnapshotSync: handleAcceptInvToBudget,
@@ -357,25 +397,59 @@ export function App() {
         : null
     ),
 
-    // Mobile Bottom Navigation
+    // Mobile Bottom Navigation with Fixed Center Primary Action (+ Nuevo movimiento — Flujo 1)
     h(
       'nav',
       { className: 'mobile-bottomnav' },
-      NAV_ITEMS.map((item) =>
+      NAV_ITEMS.slice(0, 2).map((item) =>
         h(
           'button',
           {
             key: item.id,
             type: 'button',
             className: `nav-btn ${activeTab === item.id ? 'active' : ''}`,
-            style: { flexDirection: 'column', gap: '2px', padding: '6px 8px', fontSize: '11px', alignItems: 'center', width: 'auto' },
             onClick: () => setActiveTab(item.id),
           },
-          h('span', null, item.icon),
+          h('span', { style: { fontSize: '15px' } }, item.icon),
+          item.shortLabel
+        )
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'mobile-nav-add',
+          onClick: () => setMobileQuickSheet({ open: true, editingTx: null }),
+          'aria-label': 'Registrar movimiento rápido',
+        },
+        h('span', { style: { fontSize: '17px', lineHeight: 1 } }, '+'),
+        'Añadir'
+      ),
+      NAV_ITEMS.slice(2).map((item) =>
+        h(
+          'button',
+          {
+            key: item.id,
+            type: 'button',
+            className: `nav-btn ${activeTab === item.id ? 'active' : ''}`,
+            onClick: () => setActiveTab(item.id),
+          },
+          h('span', { style: { fontSize: '15px' } }, item.icon),
           item.shortLabel
         )
       )
     ),
+
+    // Global Mobile Bottom-Sheet Quick Entry (opens in 1 tap from any tab)
+    mobileQuickSheet.open
+      ? h(QuickMovementSheet, {
+          state,
+          editingTx: mobileQuickSheet.editingTx,
+          onClose: () => setMobileQuickSheet({ open: false, editingTx: null }),
+          onSuggestInvestmentSnapshot: (info) => setPendingBudgetToInv(info),
+          showToast,
+        })
+      : null,
 
     toasts.length > 0
       ? h(

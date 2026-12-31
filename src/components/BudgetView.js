@@ -1,9 +1,7 @@
-// Module A: Control de Gastos con Regla 50/30/20 (4 Bloques Separados) — Diseño Limpio Estilo BBVA
-// Includes: Posición Global (Patrimonio Neto + Meta Fondo Emergencia + Ritmo €/día),
-// 1-Tap Quick Shortcuts, Concept Memory Autocomplete, 1-Click Recurring Templates,
-// Subcategory Monthly Limits, Desktop Keyboard Arrow Navigation, and iPhone FAB + Bottom-Sheet.
+// Module A: Flujo 1 (Alta Rápida Móvil + Barra Compacta Escritorio) & Flujo 2 (Consulta 50/30/20)
+// Intact 50/30/20 calculation engine, net reimbursements, liquid emergency coverage & recurring templates.
 
-import { h, useState, useMemo, useRef } from '../lib/ui.js';
+import { h, useState, useMemo, useRef, useEffect } from '../lib/ui.js';
 import {
   formatEUR,
   formatSignedEUR,
@@ -37,7 +35,23 @@ const MONTHS_ES = [
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
 
-const FORM_TABS_ORDER = ['expense', 'income', 'allocation', 'reimbursement'];
+// Unified Type / 50-30-20 Block options for 1-step selection in Flujo 1
+const UNIFIED_TYPES = [
+  { id: 'needs', label: 'Necesidades', short: 'Necesidades (50%)', kind: 'expense', block: 'needs' },
+  { id: 'wants', label: 'Deseos', short: 'Deseos (30%)', kind: 'expense', block: 'wants' },
+  { id: 'savings', label: 'Ahorro', short: 'Ahorro líquido', kind: 'allocation', block: 'savings' },
+  { id: 'investment', label: 'Inversión', short: 'Inversión fondos', kind: 'allocation', block: 'investment' },
+  { id: 'income', label: 'Ingreso', short: 'Ingreso (+)', kind: 'income', block: null },
+  { id: 'reimbursement', label: 'Reembolso', short: 'Reembolso (-gasto)', kind: 'reimbursement', block: 'needs' },
+];
+
+function unifiedTypeFromTx(tx) {
+  if (!tx) return 'needs';
+  if (tx.kind === 'income') return 'income';
+  if (tx.kind === 'reimbursement') return 'reimbursement';
+  if (tx.kind === 'allocation') return tx.block === 'investment' ? 'investment' : 'savings';
+  return tx.block === 'wants' ? 'wants' : 'needs';
+}
 
 function shiftISODate(iso, deltaDays) {
   const [y, m, d] = String(iso).split('-').map(Number);
@@ -46,13 +60,424 @@ function shiftISODate(iso, deltaDays) {
 }
 
 function isMobileViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= 760;
+  return typeof window !== 'undefined' && window.innerWidth <= 920;
 }
 
+export function IconEdit() {
+  return h(
+    'svg',
+    { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    h('path', { d: 'M12 20h9' }),
+    h('path', { d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z' })
+  );
+}
+
+export function IconTrash() {
+  return h(
+    'svg',
+    { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+    h('polyline', { points: '3 6 5 6 21 6' }),
+    h('path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' }),
+    h('path', { d: 'M10 11v6' }),
+    h('path', { d: 'M14 11v6' }),
+    h('path', { d: 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' })
+  );
+}
+
+/**
+ * Build unified quick suggestions combining Recurring Templates + User Quick Shortcuts
+ */
+function buildUnifiedSuggestions(settings) {
+  const recurring = Array.isArray(settings.recurringTemplates)
+    ? settings.recurringTemplates
+    : DEFAULT_SETTINGS.recurringTemplates;
+  const shortcuts = Array.isArray(settings.quickShortcuts)
+    ? settings.quickShortcuts
+    : DEFAULT_SETTINGS.quickShortcuts;
+
+  const list = [];
+  for (const sc of shortcuts) {
+    list.push({
+      key: `sc_${sc.id}`,
+      rawShortcutId: sc.id,
+      label: sc.label,
+      concept: sc.concept || sc.label,
+      unifiedType: unifiedTypeFromTx(sc),
+      categoryId: sc.categoryId || '',
+      incomeType: sc.incomeType || 'fixed',
+      amount: sc.defaultAmount || '',
+    });
+  }
+  for (const tpl of recurring) {
+    list.push({
+      key: `rec_${tpl.id}`,
+      rawShortcutId: null,
+      label: `↻ ${tpl.concept} · ${String(tpl.amount).replace('.', ',')} €`,
+      concept: tpl.concept,
+      unifiedType: unifiedTypeFromTx(tpl),
+      categoryId: tpl.categoryId || '',
+      incomeType: tpl.incomeType || 'fixed',
+      amount: tpl.amount || '',
+    });
+  }
+  return list;
+}
+
+/**
+ * FLUJO 1 (Prioridad Máxima): Compact Mobile Bottom-Sheet Quick Entry
+ * Mandatory field order:
+ * 1) Importe (numeric keypad) -> 2) Tipo/Bloque 50/30/20 -> 3) Concepto (+ recurrencias) -> 4) Categoría -> 5) Fecha (hoy)
+ */
+export function QuickMovementSheet({
+  state,
+  editingTx = null,
+  onClose,
+  onSuggestInvestmentSnapshot,
+  showToast,
+}) {
+  const { settings, categories, transactions } = state;
+  const amountRef = useRef(null);
+
+  const [uType, setUType] = useState(() => unifiedTypeFromTx(editingTx));
+  const [amountStr, setAmountStr] = useState(() =>
+    editingTx ? String(editingTx.amount).replace('.', ',') : ''
+  );
+  const [concept, setConcept] = useState(() => (editingTx ? editingTx.concept || '' : ''));
+  const [categoryId, setCategoryId] = useState(() => (editingTx ? editingTx.categoryId || '' : ''));
+  const [incomeType, setIncomeType] = useState(() =>
+    editingTx && editingTx.incomeType ? editingTx.incomeType : 'fixed'
+  );
+  const [date, setDate] = useState(() => (editingTx ? editingTx.date : todayISO()));
+  const [coveredBySavings, setCoveredBySavings] = useState(() =>
+    Boolean(editingTx && editingTx.coveredBySavings)
+  );
+  const [notes, setNotes] = useState(() => (editingTx ? editingTx.notes || '' : ''));
+  const [showMore, setShowMore] = useState(() =>
+    Boolean(editingTx && (editingTx.notes || editingTx.coveredBySavings))
+  );
+
+  const conceptMemory = useMemo(() => buildConceptMemory(transactions), [transactions]);
+  const suggestions = useMemo(() => buildUnifiedSuggestions(settings), [settings]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (amountRef.current) {
+        amountRef.current.focus();
+        if (editingTx && typeof amountRef.current.select === 'function') {
+          amountRef.current.select();
+        }
+      }
+    }, 35);
+    return () => clearTimeout(t);
+  }, [editingTx]);
+
+  const activeMode = UNIFIED_TYPES.find((t) => t.id === uType) || UNIFIED_TYPES[0];
+  const candidateCategories = useMemo(() => {
+    if (activeMode.kind === 'income') return [];
+    if (activeMode.kind === 'reimbursement') {
+      return categories.filter((c) => (c.block === 'needs' || c.block === 'wants') && c.active !== false);
+    }
+    return categories.filter((c) => c.block === activeMode.block && c.active !== false);
+  }, [categories, activeMode]);
+
+  const effectiveCatId = candidateCategories.some((c) => c.id === categoryId)
+    ? categoryId
+    : candidateCategories[0]
+    ? candidateCategories[0].id
+    : '';
+
+  const applySuggestion = (sug) => {
+    setUType(sug.unifiedType);
+    setConcept(sug.concept);
+    if (sug.categoryId) setCategoryId(sug.categoryId);
+    if (sug.incomeType) setIncomeType(sug.incomeType);
+    if (sug.amount && !amountStr.trim()) {
+      setAmountStr(String(sug.amount).replace('.', ','));
+    } else if (amountRef.current && !amountStr.trim()) {
+      amountRef.current.focus();
+    }
+  };
+
+  const handleConceptInput = (val) => {
+    setConcept(val);
+    if (editingTx) return;
+    const match = conceptMemory.byNormConcept.get(val.trim().toLowerCase());
+    if (match) {
+      const nextUType = unifiedTypeFromTx(match);
+      setUType(nextUType);
+      if (match.categoryId) setCategoryId(match.categoryId);
+      if (match.incomeType) setIncomeType(match.incomeType);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const amount = round2(parseFlexibleNumber(amountStr));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('Introduce un importe mayor que 0,00 €.', 'danger');
+      if (amountRef.current) amountRef.current.focus();
+      return;
+    }
+
+    const catObj = categories.find((c) => c.id === effectiveCatId);
+    const resolvedBlock =
+      activeMode.kind === 'income'
+        ? undefined
+        : activeMode.kind === 'reimbursement'
+        ? (catObj && catObj.block) || 'needs'
+        : activeMode.block;
+
+    const payload = {
+      id: editingTx ? editingTx.id : undefined,
+      date: date || todayISO(),
+      kind: activeMode.kind,
+      amount,
+      concept:
+        concept.trim() ||
+        (activeMode.kind === 'income'
+          ? incomeType === 'fixed'
+            ? 'Ingreso fijo'
+            : 'Ingreso variable'
+          : catObj
+          ? catObj.name
+          : 'Movimiento'),
+      notes: notes.trim(),
+      incomeType: activeMode.kind === 'income' ? incomeType : undefined,
+      block: resolvedBlock,
+      categoryId: activeMode.kind === 'income' ? undefined : effectiveCatId,
+      coveredBySavings: activeMode.kind === 'expense' ? coveredBySavings : false,
+    };
+
+    const saved = await saveTransaction(payload);
+    showToast(editingTx ? 'Movimiento actualizado.' : 'Movimiento registrado.', 'good');
+
+    if (!editingTx && activeMode.id === 'investment' && onSuggestInvestmentSnapshot) {
+      onSuggestInvestmentSnapshot({
+        transactionId: saved.id,
+        date: saved.date,
+        amount: saved.amount,
+        concept: saved.concept,
+      });
+    }
+    onClose();
+  };
+
+  return h(
+    'div',
+    {
+      className: 'modal-backdrop',
+      onClick: (e) => {
+        if (e.target === e.currentTarget) onClose();
+      },
+    },
+    h(
+      'div',
+      { className: 'modal-panel modal-sm' },
+      h('div', { className: 'sheet-handle' }),
+      h(
+        'div',
+        { className: 'modal-header', style: { padding: '12px 18px' } },
+        h('h3', { className: 'card-title' }, editingTx ? 'Editar movimiento' : 'Registrar movimiento'),
+        h('button', { type: 'button', className: 'icon-btn', onClick: onClose, 'aria-label': 'Cerrar' }, '✕')
+      ),
+      h(
+        'form',
+        { onSubmit: handleSubmit, className: 'modal-body', style: { padding: '14px 18px 18px' } },
+        h(
+          'datalist',
+          { id: 'quick-sheet-concepts' },
+          conceptMemory.conceptsList.map((c) => h('option', { key: c, value: c }))
+        ),
+        h(
+          'div',
+          { className: 'form-grid' },
+          // 1. IMPORTE (Numeric keypad first)
+          h(
+            'div',
+            { className: 'field' },
+            h('label', null, 'Importe'),
+            h(
+              'div',
+              { className: 'amount-hero-wrap' },
+              h('input', {
+                type: 'text',
+                ref: amountRef,
+                inputMode: 'decimal',
+                pattern: '[0-9.,]*',
+                placeholder: '0,00',
+                className: 'amount-hero-input num',
+                value: amountStr,
+                onChange: (e) => setAmountStr(e.target.value),
+                required: true,
+              }),
+              h('span', { className: 'amount-hero-suffix' }, '€')
+            )
+          ),
+
+          // 2. TIPO / BLOQUE 50/30/20
+          h(
+            'div',
+            { className: 'field' },
+            h('label', null, 'Tipo / Bloque 50/30/20'),
+            h(
+              'div',
+              { className: 'type-pill-grid' },
+              UNIFIED_TYPES.map((t) =>
+                h(
+                  'button',
+                  {
+                    key: t.id,
+                    type: 'button',
+                    className: `type-pill ${uType === t.id ? 'active' : ''}`,
+                    onClick: () => setUType(t.id),
+                  },
+                  t.label
+                )
+              )
+            )
+          ),
+
+          // 3. CONCEPTO (+ Sugerencias rápidas de recurrencias y frecuentes)
+          h(
+            'div',
+            { className: 'field' },
+            h('label', null, 'Concepto'),
+            h('input', {
+              type: 'text',
+              list: 'quick-sheet-concepts',
+              className: 'input',
+              placeholder:
+                uType === 'income'
+                  ? 'Ej: Nómina, extra...'
+                  : uType === 'reimbursement'
+                  ? 'Ej: Bizum cena...'
+                  : 'Ej: Mercadona, Gasolina, Café...',
+              value: concept,
+              onChange: (e) => handleConceptInput(e.target.value),
+            }),
+            suggestions.length > 0
+              ? h(
+                  'div',
+                  { className: 'quick-chips scroll-x', style: { marginTop: '4px' } },
+                  suggestions.map((sug) =>
+                    h(
+                      'button',
+                      {
+                        key: sug.key,
+                        type: 'button',
+                        className: 'chip-btn num',
+                        onClick: () => applySuggestion(sug),
+                      },
+                      sug.label
+                    )
+                  )
+                )
+              : null
+          ),
+
+          // 4. CATEGORÍA & 5. FECHA (por defecto hoy)
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: '10px' } },
+            h(
+              'div',
+              { className: 'field' },
+              h('label', null, activeMode.kind === 'income' ? 'Modalidad' : 'Categoría'),
+              activeMode.kind === 'income'
+                ? h(
+                    'select',
+                    {
+                      className: 'select',
+                      value: incomeType,
+                      onChange: (e) => setIncomeType(e.target.value),
+                    },
+                    h('option', { value: 'fixed' }, 'Ingreso fijo'),
+                    h('option', { value: 'variable' }, 'Ingreso variable')
+                  )
+                : h(
+                    'select',
+                    {
+                      className: 'select',
+                      value: effectiveCatId,
+                      onChange: (e) => setCategoryId(e.target.value),
+                    },
+                    candidateCategories.map((c) => h('option', { key: c.id, value: c.id }, c.name))
+                  )
+            ),
+            h(
+              'div',
+              { className: 'field' },
+              h('label', null, 'Fecha'),
+              h('input', {
+                type: 'date',
+                className: 'input num',
+                value: date,
+                onChange: (e) => setDate(e.target.value),
+                required: true,
+              })
+            )
+          ),
+
+          // Optional Extra Options (collapsed by default to keep bottom-sheet compact)
+          h(
+            'div',
+            null,
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-ghost btn-sm',
+                style: { padding: '2px 6px', fontSize: '11.5px' },
+                onClick: () => setShowMore(!showMore),
+              },
+              showMore ? '▴ Menos opciones' : '▾ Nota o cubrir con colchón'
+            ),
+            showMore
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' } },
+                  activeMode.kind === 'expense'
+                    ? h(
+                        'label',
+                        { className: 'checkbox-row' },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: coveredBySavings,
+                          onChange: (e) => setCoveredBySavings(e.target.checked),
+                        }),
+                        h('span', null, 'Gasto extraordinario cubierto con colchón')
+                      )
+                    : null,
+                  h('input', {
+                    type: 'text',
+                    className: 'input',
+                    placeholder: 'Nota adicional (opcional)...',
+                    value: notes,
+                    onChange: (e) => setNotes(e.target.value),
+                  })
+                )
+              : null
+          ),
+
+          h(
+            'button',
+            { type: 'submit', className: 'btn btn-primary', style: { width: '100%', padding: '12px', marginTop: '2px' } },
+            editingTx ? 'Guardar cambios' : 'Guardar movimiento'
+          )
+        )
+      )
+    )
+  );
+}
+
+/**
+ * FLUJO 2: Consulta de Gastos 50/30/20 + Barra Compacta Colapsable en Escritorio
+ */
 export function BudgetView({
   state,
   periodFilter,
   setPeriodFilter,
+  onOpenMobileQuickSheet,
   onSuggestInvestmentSnapshot,
   pendingSnapshotSync,
   onAcceptSnapshotSync,
@@ -60,38 +485,36 @@ export function BudgetView({
   showToast,
 }) {
   const { settings, categories, transactions, snapshots, snapshotItems } = state;
-  const desktopFormRef = useRef(null);
-  const mobileFormRef = useRef(null);
-  const amountInputRef = useRef(null);
+  const desktopBarRef = useRef(null);
+  const desktopAmountRef = useRef(null);
 
-  // Quick Transaction Form State
-  const [formTab, setFormTab] = useState('expense');
+  // Desktop Compact Inline Quick-Bar State (collapsible so it never steals height!)
+  const [desktopFormOpen, setDesktopFormOpen] = useState(true);
   const [editingTxId, setEditingTxId] = useState(null);
-  const [txDate, setTxDate] = useState(todayISO());
+  const [uType, setUType] = useState('needs');
   const [txAmount, setTxAmount] = useState('');
   const [txConcept, setTxConcept] = useState('');
-  const [txIncomeType, setTxIncomeType] = useState('fixed');
-  const [txBlock, setTxBlock] = useState('needs');
   const [txCategoryId, setTxCategoryId] = useState('');
+  const [txIncomeType, setTxIncomeType] = useState('fixed');
+  const [txDate, setTxDate] = useState(todayISO());
   const [txCoveredBySavings, setTxCoveredBySavings] = useState(false);
   const [txNotes, setTxNotes] = useState('');
+  const [showDesktopExtra, setShowDesktopExtra] = useState(false);
   const [editingShortcuts, setEditingShortcuts] = useState(false);
 
-  // Filters & Modals
+  // Consultation Filters & Modals (Blocks collapsed by default per spec!)
   const [listFilter, setListFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
   const [showRecurringModal, setShowRecurringModal] = useState(false);
-  const [showMobileFormModal, setShowMobileFormModal] = useState(false);
   const [expandedBlocks, setExpandedBlocks] = useState({
-    needs: true,
-    wants: true,
+    needs: false,
+    wants: false,
     savings: false,
     investment: false,
   });
 
-  // Compute latest portfolio valuation for Global Net Worth (Patrimonio Neto)
   const latestPortfolioTotal = useMemo(() => {
     if (!snapshots || snapshots.length === 0) return 0;
     const latestSnap = snapshots[snapshots.length - 1];
@@ -114,8 +537,8 @@ export function BudgetView({
   );
 
   const liquidBalances = globalPos.liquid;
-
   const conceptMemory = useMemo(() => buildConceptMemory(transactions), [transactions]);
+  const suggestions = useMemo(() => buildUnifiedSuggestions(settings), [settings]);
 
   const quickShortcuts = Array.isArray(settings.quickShortcuts)
     ? settings.quickShortcuts
@@ -125,7 +548,6 @@ export function BudgetView({
     ? settings.recurringTemplates
     : DEFAULT_SETTINGS.recurringTemplates;
 
-  // Count how many recurring templates are still pending in the currently viewed month
   const activeMonthYM = `${periodFilter.year}-${String(periodFilter.month).padStart(2, '0')}`;
   const pendingRecurringCount = useMemo(() => {
     if (recurringTemplates.length === 0) return 0;
@@ -138,23 +560,24 @@ export function BudgetView({
     }).length;
   }, [recurringTemplates, transactions, activeMonthYM]);
 
-  const availableBlocksForTab =
-    formTab === 'allocation' ? ['savings', 'investment'] : ['needs', 'wants'];
-  const effectiveBlock = availableBlocksForTab.includes(txBlock) ? txBlock : availableBlocksForTab[0];
-  const blockCategories = categories.filter((c) => c.block === effectiveBlock && c.active !== false);
-  const effectiveCatId = blockCategories.some((c) => c.id === txCategoryId)
+  const activeMode = UNIFIED_TYPES.find((t) => t.id === uType) || UNIFIED_TYPES[0];
+  const candidateCategories = useMemo(() => {
+    if (activeMode.kind === 'income') return [];
+    if (activeMode.kind === 'reimbursement') {
+      return categories.filter((c) => (c.block === 'needs' || c.block === 'wants') && c.active !== false);
+    }
+    return categories.filter((c) => c.block === activeMode.block && c.active !== false);
+  }, [categories, activeMode]);
+
+  const effectiveCatId = candidateCategories.some((c) => c.id === txCategoryId)
     ? txCategoryId
-    : blockCategories[0]
-    ? blockCategories[0].id
+    : candidateCategories[0]
+    ? candidateCategories[0].id
     : '';
 
-  const getActiveFormContainer = () =>
-    showMobileFormModal && mobileFormRef.current ? mobileFormRef.current : desktopFormRef.current;
-
   const moveFieldFocus = (currentEl, delta) => {
-    const container = getActiveFormContainer();
-    if (!container) return;
-    const fields = Array.from(container.querySelectorAll('[data-kb-field="true"]'));
+    if (!desktopBarRef.current) return;
+    const fields = Array.from(desktopBarRef.current.querySelectorAll('[data-kb-field="true"]'));
     if (fields.length === 0) return;
     const idx = fields.indexOf(currentEl);
     const nextIdx = idx === -1 ? 0 : (idx + delta + fields.length) % fields.length;
@@ -212,55 +635,57 @@ export function BudgetView({
     }
   };
 
-  const resetForm = (nextTab = formTab) => {
+  const resetDesktopForm = () => {
     setEditingTxId(null);
-    setFormTab(nextTab);
     setTxAmount('');
     setTxConcept('');
     setTxCoveredBySavings(false);
     setTxNotes('');
-    if (nextTab === 'allocation') setTxBlock('savings');
-    else if (nextTab === 'expense' || nextTab === 'reimbursement') setTxBlock('needs');
   };
 
-  const applyQuickShortcut = (sc) => {
-    const kind = sc.kind || 'expense';
+  const applyDesktopSuggestion = (sug) => {
     setEditingTxId(null);
-    setFormTab(kind);
-    if (sc.block) setTxBlock(sc.block);
-    if (sc.categoryId) setTxCategoryId(sc.categoryId);
-    if (sc.incomeType) setTxIncomeType(sc.incomeType);
-    setTxConcept(sc.concept || '');
-    if (sc.defaultAmount) {
-      setTxAmount(String(sc.defaultAmount).replace('.', ','));
+    setDesktopFormOpen(true);
+    setUType(sug.unifiedType);
+    setTxConcept(sug.concept);
+    if (sug.categoryId) setTxCategoryId(sug.categoryId);
+    if (sug.incomeType) setTxIncomeType(sug.incomeType);
+    if (sug.amount && !txAmount.trim()) {
+      setTxAmount(String(sug.amount).replace('.', ','));
     }
     setTimeout(() => {
-      if (amountInputRef.current) {
-        amountInputRef.current.focus();
-        amountInputRef.current.select();
+      if (desktopAmountRef.current) {
+        desktopAmountRef.current.focus();
+        desktopAmountRef.current.select();
       }
-    }, 20);
+    }, 15);
   };
 
   const handleSaveCurrentAsShortcut = async () => {
     const cleanConcept = txConcept.trim();
     if (!cleanConcept) {
-      showToast('Escribe primero un Concepto para guardarlo como atajo rápido.', 'warn');
+      showToast('Escribe un concepto para guardarlo como atajo.', 'warn');
       return;
     }
     const parsedAmt = parseFlexibleNumber(txAmount);
+    const catObj = categories.find((c) => c.id === effectiveCatId);
     const newChip = {
       id: uid('qs'),
       label: cleanConcept.length > 16 ? cleanConcept.slice(0, 16) : cleanConcept,
-      kind: formTab,
-      block: formTab === 'income' ? undefined : effectiveBlock,
-      categoryId: formTab === 'income' ? undefined : effectiveCatId,
-      incomeType: formTab === 'income' ? txIncomeType : undefined,
+      kind: activeMode.kind,
+      block:
+        activeMode.kind === 'income'
+          ? undefined
+          : activeMode.kind === 'reimbursement'
+          ? (catObj && catObj.block) || 'needs'
+          : activeMode.block,
+      categoryId: activeMode.kind === 'income' ? undefined : effectiveCatId,
+      incomeType: activeMode.kind === 'income' ? txIncomeType : undefined,
       concept: cleanConcept,
       defaultAmount: Number.isFinite(parsedAmt) && parsedAmt > 0 ? round2(parsedAmt) : '',
     };
     await saveSetting('quickShortcuts', [...quickShortcuts, newChip]);
-    showToast(`Atajo "${newChip.label}" añadido.`, 'good');
+    showToast(`Atajo "${newChip.label}" guardado.`, 'good');
   };
 
   const handleDeleteShortcut = async (id) => {
@@ -270,119 +695,90 @@ export function BudgetView({
     );
   };
 
-  const handleConceptChange = (val) => {
+  const handleDesktopConceptChange = (val) => {
     setTxConcept(val);
     if (editingTxId) return;
     const match = conceptMemory.byNormConcept.get(val.trim().toLowerCase());
     if (match) {
-      if (match.kind === formTab) {
-        if (formTab === 'income' && match.incomeType) {
-          setTxIncomeType(match.incomeType);
-        } else if (match.block && availableBlocksForTab.includes(match.block)) {
-          setTxBlock(match.block);
-          if (match.categoryId) setTxCategoryId(match.categoryId);
-        }
-      } else if (
-        formTab === 'expense' &&
-        match.block &&
-        availableBlocksForTab.includes(match.block)
-      ) {
-        setTxBlock(match.block);
-        if (match.categoryId) setTxCategoryId(match.categoryId);
-      }
+      setUType(unifiedTypeFromTx(match));
+      if (match.categoryId) setTxCategoryId(match.categoryId);
+      if (match.incomeType) setTxIncomeType(match.incomeType);
     }
   };
 
   const handleEditTx = (tx) => {
+    if (isMobileViewport() && onOpenMobileQuickSheet) {
+      onOpenMobileQuickSheet(tx);
+      return;
+    }
+    setDesktopFormOpen(true);
     setEditingTxId(tx.id);
+    setUType(unifiedTypeFromTx(tx));
     setTxDate(tx.date);
     setTxAmount(String(tx.amount).replace('.', ','));
     setTxConcept(tx.concept || '');
+    setTxCategoryId(tx.categoryId || '');
+    setTxIncomeType(tx.incomeType || 'fixed');
+    setTxCoveredBySavings(Boolean(tx.coveredBySavings));
     setTxNotes(tx.notes || '');
-    if (tx.kind === 'income') {
-      setFormTab('income');
-      setTxIncomeType(tx.incomeType || 'fixed');
-    } else if (tx.kind === 'allocation') {
-      setFormTab('allocation');
-      setTxBlock(tx.block || 'savings');
-      setTxCategoryId(tx.categoryId || '');
-    } else if (tx.kind === 'reimbursement') {
-      setFormTab('reimbursement');
-      setTxBlock(tx.block || 'needs');
-      setTxCategoryId(tx.categoryId || '');
-    } else {
-      setFormTab('expense');
-      setTxBlock(tx.block || 'needs');
-      setTxCategoryId(tx.categoryId || '');
-      setTxCoveredBySavings(Boolean(tx.coveredBySavings));
-    }
-    if (isMobileViewport()) {
-      setShowMobileFormModal(true);
-    }
+    if (tx.notes || tx.coveredBySavings) setShowDesktopExtra(true);
     setTimeout(() => {
-      if (amountInputRef.current) {
-        amountInputRef.current.focus();
-        amountInputRef.current.select();
+      if (desktopAmountRef.current) {
+        desktopAmountRef.current.focus();
+        desktopAmountRef.current.select();
       }
-    }, 30);
+    }, 20);
   };
 
-  const handleSubmitTx = async (e) => {
+  const handleDesktopSubmit = async (e) => {
     e.preventDefault();
     const amount = round2(parseFlexibleNumber(txAmount));
     if (!Number.isFinite(amount) || amount <= 0) {
-      showToast('Introduce un importe válido mayor que 0,00 €.', 'danger');
-      if (amountInputRef.current) amountInputRef.current.focus();
-      return;
-    }
-    if (!txDate) {
-      showToast('Selecciona una fecha válida.', 'danger');
+      showToast('Introduce un importe mayor que 0,00 €.', 'danger');
+      if (desktopAmountRef.current) desktopAmountRef.current.focus();
       return;
     }
 
     const catObj = categories.find((c) => c.id === effectiveCatId);
+    const resolvedBlock =
+      activeMode.kind === 'income'
+        ? undefined
+        : activeMode.kind === 'reimbursement'
+        ? (catObj && catObj.block) || 'needs'
+        : activeMode.block;
+
     const payload = {
       id: editingTxId || undefined,
-      date: txDate,
-      kind: formTab,
+      date: txDate || todayISO(),
+      kind: activeMode.kind,
       amount,
       concept:
         txConcept.trim() ||
-        (formTab === 'income'
+        (activeMode.kind === 'income'
           ? txIncomeType === 'fixed'
-            ? 'Ingreso fijo / Nómina'
+            ? 'Ingreso fijo'
             : 'Ingreso variable'
           : catObj
           ? catObj.name
           : 'Movimiento'),
       notes: txNotes.trim(),
-      incomeType: formTab === 'income' ? txIncomeType : undefined,
-      block: formTab === 'income' ? undefined : effectiveBlock,
-      categoryId: formTab === 'income' ? undefined : effectiveCatId,
-      coveredBySavings: formTab === 'expense' ? txCoveredBySavings : false,
+      incomeType: activeMode.kind === 'income' ? txIncomeType : undefined,
+      block: resolvedBlock,
+      categoryId: activeMode.kind === 'income' ? undefined : effectiveCatId,
+      coveredBySavings: activeMode.kind === 'expense' ? txCoveredBySavings : false,
     };
 
     const saved = await saveTransaction(payload);
-    const wasNewInvestmentAllocation =
-      !editingTxId && formTab === 'allocation' && effectiveBlock === 'investment';
+    const wasNewInv = !editingTxId && activeMode.id === 'investment';
 
-    setEditingTxId(null);
-    setTxAmount('');
-    setTxConcept('');
-    setTxCoveredBySavings(false);
-    setTxNotes('');
-
-    if (showMobileFormModal) {
-      setShowMobileFormModal(false);
-    } else {
-      setTimeout(() => {
-        if (amountInputRef.current) amountInputRef.current.focus();
-      }, 15);
-    }
-
+    resetDesktopForm();
     showToast('Movimiento guardado.', 'good');
 
-    if (wasNewInvestmentAllocation && onSuggestInvestmentSnapshot) {
+    setTimeout(() => {
+      if (desktopAmountRef.current) desktopAmountRef.current.focus();
+    }, 15);
+
+    if (wasNewInv && onSuggestInvestmentSnapshot) {
       onSuggestInvestmentSnapshot({
         transactionId: saved.id,
         date: saved.date,
@@ -391,383 +787,6 @@ export function BudgetView({
       });
     }
   };
-
-  const renderMovementFormBody = () =>
-    h(
-      'div',
-      null,
-      // 2A: 1-Tap Quick Shortcuts Bar
-      h(
-        'div',
-        { className: 'quick-chips' },
-        quickShortcuts.map((sc) =>
-          editingShortcuts
-            ? h(
-                'button',
-                {
-                  key: sc.id,
-                  type: 'button',
-                  className: 'chip-btn',
-                  style: { borderColor: 'var(--danger)', color: 'var(--danger)' },
-                  onClick: () => handleDeleteShortcut(sc.id),
-                  title: 'Eliminar atajo',
-                },
-                `✕ ${sc.label}`
-              )
-            : h(
-                'button',
-                {
-                  key: sc.id,
-                  type: 'button',
-                  className: 'chip-btn',
-                  onClick: () => applyQuickShortcut(sc),
-                },
-                sc.label
-              )
-        ),
-        txConcept.trim() && !editingShortcuts
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'chip-btn',
-                style: { borderStyle: 'dashed', color: 'var(--accent)' },
-                onClick: handleSaveCurrentAsShortcut,
-              },
-              '+ Guardar atajo'
-            )
-          : null,
-        quickShortcuts.length > 0
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'chip-btn',
-                style: { opacity: 0.75, padding: '5px 8px' },
-                onClick: () => setEditingShortcuts(!editingShortcuts),
-                title: editingShortcuts ? 'Terminar edición de atajos' : 'Borrar atajos',
-              },
-              editingShortcuts ? '✓ Listo' : '✎'
-            )
-          : null
-      ),
-
-      h(
-        'div',
-        { className: 'kb-hint' },
-        '⌨ Teclado: ',
-        h('strong', null, '▲▼'),
-        ' campo · ',
-        h('strong', null, '◀▶'),
-        ' opción/día · ',
-        h('strong', null, 'Enter'),
-        ' guardar'
-      ),
-
-      // Type Selector
-      h(
-        'div',
-        {
-          tabIndex: '0',
-          'data-kb-field': 'true',
-          className: 'segmented',
-          style: { width: '100%', marginBottom: '12px', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)' },
-          onKeyDown: (e) => {
-            const curIdx = FORM_TABS_ORDER.indexOf(formTab);
-            if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              resetForm(FORM_TABS_ORDER[(curIdx + 1) % FORM_TABS_ORDER.length]);
-            } else if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              resetForm(FORM_TABS_ORDER[(curIdx - 1 + FORM_TABS_ORDER.length) % FORM_TABS_ORDER.length]);
-            } else if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              moveFieldFocus(e.currentTarget, 1);
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              moveFieldFocus(e.currentTarget, -1);
-            }
-          },
-        },
-        h('button', { type: 'button', tabIndex: '-1', className: formTab === 'expense' ? 'active' : '', onClick: () => resetForm('expense') }, 'Gasto'),
-        h('button', { type: 'button', tabIndex: '-1', className: formTab === 'income' ? 'active' : '', onClick: () => resetForm('income') }, 'Ingreso'),
-        h('button', { type: 'button', tabIndex: '-1', className: formTab === 'allocation' ? 'active' : '', onClick: () => resetForm('allocation') }, 'Ahorro/Inv.'),
-        h('button', { type: 'button', tabIndex: '-1', className: formTab === 'reimbursement' ? 'active' : '', onClick: () => resetForm('reimbursement') }, 'Reembolso')
-      ),
-
-      h(
-        'form',
-        { className: 'form-grid', onSubmit: handleSubmitTx },
-        h(
-          'div',
-          { className: 'form-row' },
-          h(
-            'div',
-            { className: 'field' },
-            h('label', null, 'Fecha'),
-            h('input', {
-              type: 'date',
-              'data-kb-field': 'true',
-              className: 'input num',
-              value: txDate,
-              onKeyDown: (e) => {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  moveFieldFocus(e.currentTarget, 1);
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  moveFieldFocus(e.currentTarget, -1);
-                } else if (e.key === 'ArrowLeft') {
-                  e.preventDefault();
-                  setTxDate(shiftISODate(txDate, -1));
-                } else if (e.key === 'ArrowRight') {
-                  e.preventDefault();
-                  setTxDate(shiftISODate(txDate, 1));
-                }
-              },
-              onChange: (e) => setTxDate(e.target.value),
-              required: true,
-            })
-          ),
-          h(
-            'div',
-            { className: 'field' },
-            h('label', null, 'Importe (€)'),
-            h('input', {
-              type: 'text',
-              ref: amountInputRef,
-              'data-kb-field': 'true',
-              inputMode: 'decimal',
-              placeholder: '0,00',
-              className: 'input num',
-              style: { fontWeight: '700' },
-              value: txAmount,
-              onKeyDown: handleTextArrowKey,
-              onChange: (e) => setTxAmount(e.target.value),
-              required: true,
-            })
-          )
-        ),
-
-        // Concepto with Smart Autocomplete Memory (placed right after Amount for super fast entry)
-        h(
-          'div',
-          { className: 'field' },
-          h('label', null, 'Concepto (autocompleta categoría si ya lo usaste)'),
-          h('input', {
-            type: 'text',
-            list: 'concept-memory-datalist',
-            'data-kb-field': 'true',
-            className: 'input',
-            placeholder:
-              formTab === 'reimbursement'
-                ? 'Ej: Bizum cena amigos'
-                : formTab === 'allocation'
-                ? 'Ej: Aportación fondos / Cuenta remunerada'
-                : 'Ej: Mercadona, Gasolina, Desayuno...',
-            value: txConcept,
-            onKeyDown: handleTextArrowKey,
-            onChange: (e) => handleConceptChange(e.target.value),
-          })
-        ),
-
-        formTab === 'income'
-          ? h(
-              'div',
-              { className: 'field' },
-              h('label', null, 'Tipo de Ingreso'),
-              h(
-                'select',
-                {
-                  className: 'select',
-                  'data-kb-field': 'true',
-                  value: txIncomeType,
-                  onKeyDown: (e) => {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      moveFieldFocus(e.currentTarget, 1);
-                    } else if (e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      moveFieldFocus(e.currentTarget, -1);
-                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                      e.preventDefault();
-                      setTxIncomeType(txIncomeType === 'fixed' ? 'variable' : 'fixed');
-                    } else if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSubmitTx(e);
-                    }
-                  },
-                  onChange: (e) => setTxIncomeType(e.target.value),
-                },
-                h('option', { value: 'fixed' }, 'Ingreso Fijo (Nómina, renta fija)'),
-                h('option', { value: 'variable' }, 'Ingreso Variable (Extra, bonus, ventas)')
-              )
-            )
-          : h(
-              'div',
-              { className: 'form-row' },
-              h(
-                'div',
-                { className: 'field' },
-                h('label', null, 'Bloque'),
-                h(
-                  'select',
-                  {
-                    className: 'select',
-                    'data-kb-field': 'true',
-                    value: effectiveBlock,
-                    onKeyDown: (e) => {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        moveFieldFocus(e.currentTarget, 1);
-                      } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        moveFieldFocus(e.currentTarget, -1);
-                      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-                        e.preventDefault();
-                        const bIdx = availableBlocksForTab.indexOf(effectiveBlock);
-                        const step = e.key === 'ArrowRight' ? 1 : -1;
-                        const nextB =
-                          availableBlocksForTab[
-                            (bIdx + step + availableBlocksForTab.length) % availableBlocksForTab.length
-                          ];
-                        setTxBlock(nextB);
-                        setTxCategoryId('');
-                      } else if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSubmitTx(e);
-                      }
-                    },
-                    onChange: (e) => {
-                      setTxBlock(e.target.value);
-                      setTxCategoryId('');
-                    },
-                  },
-                  availableBlocksForTab.map((bk) =>
-                    h('option', { key: bk, value: bk }, BLOCK_META[bk].shortLabel)
-                  )
-                )
-              ),
-              h(
-                'div',
-                { className: 'field' },
-                h('label', null, 'Subcategoría'),
-                h(
-                  'select',
-                  {
-                    className: 'select',
-                    'data-kb-field': 'true',
-                    value: effectiveCatId,
-                    onKeyDown: (e) => {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        moveFieldFocus(e.currentTarget, 1);
-                      } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        moveFieldFocus(e.currentTarget, -1);
-                      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && blockCategories.length > 0) {
-                        e.preventDefault();
-                        const cIdx = blockCategories.findIndex((c) => c.id === effectiveCatId);
-                        const step = e.key === 'ArrowRight' ? 1 : -1;
-                        const nextC =
-                          blockCategories[
-                            (Math.max(0, cIdx) + step + blockCategories.length) % blockCategories.length
-                          ];
-                        if (nextC) setTxCategoryId(nextC.id);
-                      } else if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSubmitTx(e);
-                      }
-                    },
-                    onChange: (e) => setTxCategoryId(e.target.value),
-                  },
-                  blockCategories.map((c) => h('option', { key: c.id, value: c.id }, c.name))
-                )
-              )
-            ),
-
-        formTab === 'expense'
-          ? h(
-              'label',
-              { className: 'checkbox-row' },
-              h('input', {
-                type: 'checkbox',
-                'data-kb-field': 'true',
-                checked: txCoveredBySavings,
-                onKeyDown: (e) => {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    moveFieldFocus(e.currentTarget, 1);
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    moveFieldFocus(e.currentTarget, -1);
-                  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    setTxCoveredBySavings(!txCoveredBySavings);
-                  } else if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSubmitTx(e);
-                  }
-                },
-                onChange: (e) => setTxCoveredBySavings(e.target.checked),
-              }),
-              h(
-                'span',
-                null,
-                h('strong', null, 'Cubrir con Fondo de Emergencia'),
-                h(
-                  'span',
-                  { style: { display: 'block', color: 'var(--text-muted)', fontSize: '11px' } },
-                  'Gasto extraordinario que no penaliza el 50/30/20 del mes.'
-                )
-              )
-            )
-          : null,
-
-        formTab === 'reimbursement'
-          ? h(
-              'div',
-              { className: 'alert-box alert-info', style: { marginBottom: 0 } },
-              'Resta directamente del gasto neto de la subcategoría sin inflar tus ingresos.'
-            )
-          : null,
-
-        h(
-          'div',
-          { className: 'field' },
-          h('label', null, 'Nota (opcional)'),
-          h('input', {
-            type: 'text',
-            'data-kb-field': 'true',
-            className: 'input',
-            placeholder: 'Detalle opcional...',
-            value: txNotes,
-            onKeyDown: handleTextArrowKey,
-            onChange: (e) => setTxNotes(e.target.value),
-          })
-        ),
-
-        h(
-          'button',
-          {
-            type: 'submit',
-            'data-kb-field': 'true',
-            className: 'btn btn-primary',
-            style: { width: '100%', padding: '11px' },
-            onKeyDown: (e) => {
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                moveFieldFocus(e.currentTarget, -1);
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                moveFieldFocus(e.currentTarget, 1);
-              }
-            },
-          },
-          editingTxId ? 'Guardar Cambios' : '+ Registrar Movimiento'
-        )
-      )
-    );
 
   const filteredPeriodTxs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -791,123 +810,29 @@ export function BudgetView({
   const baseYear = new Date().getFullYear();
   for (let y = baseYear - 4; y <= baseYear + 2; y++) yearsOptions.push(y);
 
+  const consumptionTargetPct = round2(
+    (Number(settings.targets.needs) || 0) + (Number(settings.targets.wants) || 0)
+  );
+  const consumptionExceeded = summary.totalIncome > 0 && summary.consumptionPct > consumptionTargetPct + 2;
+
   return h(
     'div',
     null,
-    // Shared Datalist for Concept Memory Autocomplete
     h(
       'datalist',
       { id: 'concept-memory-datalist' },
       conceptMemory.conceptsList.map((c) => h('option', { key: c, value: c }))
     ),
 
-    // 1A + 3A: BBVA "Posición Global" Hero Card
-    h(
-      'section',
-      { className: 'hero-banner num' },
-      h(
-        'div',
-        { className: 'hero-grid' },
-        // Global Net Worth
-        h(
-          'div',
-          null,
-          h('div', { className: 'hero-label' }, 'Patrimonio Neto Total'),
-          h('div', { className: 'hero-val' }, formatEUR(globalPos.netWorth)),
-          h(
-            'div',
-            { className: 'hero-sub' },
-            `Liquidez ${formatEUR(liquidBalances.totalAvailable)} · Fondos ${formatEUR(globalPos.portfolioValue)}`
-          )
-        ),
-        // Total Available & Spendable Balance
-        h(
-          'div',
-          null,
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-            h('div', { className: 'hero-label', style: { margin: 0 } }, 'Presupuesto Disponible'),
-            h(
-              'button',
-              {
-                type: 'button',
-                onClick: () => setShowReconcileModal(true),
-                style: {
-                  border: '1px solid rgba(255,255,255,0.28)',
-                  background: 'rgba(255,255,255,0.1)',
-                  color: '#ffffff',
-                  borderRadius: '999px',
-                  padding: '1px 8px',
-                  fontSize: '11px',
-                  fontWeight: '600',
-                  cursor: 'pointer',
-                },
-              },
-              '✎ Cuadrar'
-            )
-          ),
-          h('div', { className: 'hero-val', style: { fontSize: '23px' } }, formatEUR(liquidBalances.totalAvailable)),
-          h(
-            'div',
-            { className: 'hero-sub' },
-            'Para gastar: ',
-            h('strong', { style: { color: '#2dcccd' } }, formatEUR(liquidBalances.spendableBalance)),
-            ` · Ritmo: ${formatEUR(globalPos.dailyPaceEUR)}/día`
-          )
-        ),
-        // Emergency Fund Goal Bar & Months Covered
-        h(
-          'div',
-          null,
-          h(
-            'div',
-            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' } },
-            h('div', { className: 'hero-label', style: { margin: 0 } }, 'Fondo de Emergencia'),
-            h(
-              'span',
-              { style: { fontSize: '12px', fontWeight: '700', color: '#2dcccd' } },
-              `${formatPct(globalPos.emergencyGoalPct)}`
-            )
-          ),
-          h(
-            'div',
-            { style: { fontSize: '17px', fontWeight: '800', marginTop: '2px' } },
-            `${formatEUR(liquidBalances.emergencyFund)} `,
-            h(
-              'span',
-              { style: { fontSize: '12.5px', fontWeight: '500', color: 'rgba(255,255,255,0.72)' } },
-              `/ ${formatEUR(globalPos.emergencyGoal)}`
-            )
-          ),
-          h(
-            'div',
-            { className: 'hero-bar-track' },
-            h('div', { className: 'hero-bar-fill', style: { width: `${globalPos.emergencyGoalPct}%` } })
-          ),
-          h(
-            'div',
-            { className: 'hero-sub' },
-            globalPos.emergencyMonthsCovered !== null
-              ? `Cubre ${globalPos.emergencyMonthsCovered.toLocaleString('es-ES', {
-                  minimumFractionDigits: 1,
-                  maximumFractionDigits: 1,
-                })} meses de gastos básicos`
-              : `Meta editable en Ajustes`
-          )
-        )
-      )
-    ),
-
-    // Clean BBVA Header & Period Controls
+    // Page Header & Period Controls
     h(
       'div',
       { className: 'page-header' },
       h(
         'div',
         null,
-        h('h1', { className: 'page-title' }, 'Presupuesto 50/30/20'),
-        h('p', { className: 'page-subtitle' }, periodBounds.label)
+        h('h1', { className: 'page-title' }, 'Gastos 50/30/20'),
+        h('p', { className: 'page-subtitle num' }, `${periodBounds.label} · Ingresos ${formatEUR(summary.totalIncome)}`)
       ),
       h(
         'div',
@@ -931,7 +856,7 @@ export function BudgetView({
               className: periodFilter.mode === 'quarter' ? 'active' : '',
               onClick: () => setPeriodFilter({ ...periodFilter, mode: 'quarter' }),
             },
-            'Trimestre'
+            'Trim.'
           ),
           h(
             'button',
@@ -943,13 +868,13 @@ export function BudgetView({
             'Año'
           )
         ),
-        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(-1), title: 'Anterior' }, '◀'),
+        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(-1), 'aria-label': 'Periodo anterior' }, '◀'),
         periodFilter.mode === 'month'
           ? h(
               'select',
               {
                 className: 'select',
-                style: { width: 'auto', padding: '6px 10px' },
+                style: { width: 'auto', padding: '5px 9px' },
                 value: periodFilter.month,
                 onChange: (e) => setPeriodFilter({ ...periodFilter, month: Number(e.target.value) }),
               },
@@ -961,41 +886,49 @@ export function BudgetView({
               'select',
               {
                 className: 'select',
-                style: { width: 'auto', padding: '6px 10px' },
+                style: { width: 'auto', padding: '5px 9px' },
                 value: periodFilter.quarter,
                 onChange: (e) => setPeriodFilter({ ...periodFilter, quarter: Number(e.target.value) }),
               },
-              [1, 2, 3, 4].map((q) => h('option', { key: q, value: q }, `${q}º Trim.`))
+              [1, 2, 3, 4].map((q) => h('option', { key: q, value: q }, `${q}T`))
             )
           : null,
         h(
           'select',
           {
-            className: 'select',
-            style: { width: 'auto', padding: '6px 10px' },
+            className: 'select num',
+            style: { width: 'auto', padding: '5px 9px' },
             value: periodFilter.year,
             onChange: (e) => setPeriodFilter({ ...periodFilter, year: Number(e.target.value) }),
           },
           yearsOptions.map((y) => h('option', { key: y, value: y }, y))
         ),
-        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(1), title: 'Siguiente' }, '▶'),
+        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(1), 'aria-label': 'Periodo siguiente' }, '▶'),
         h(
           'button',
-          { type: 'button', className: 'btn', onClick: () => setShowRecurringModal(true) },
+          { type: 'button', className: 'btn btn-sm', onClick: () => setShowRecurringModal(true) },
           '↻ Fijos',
           pendingRecurringCount > 0
-            ? h('span', { className: 'badge badge-accent num' }, String(pendingRecurringCount))
+            ? h('span', { className: 'badge badge-neutral num' }, String(pendingRecurringCount))
             : null
         ),
         h(
           'button',
-          { type: 'button', className: 'btn', onClick: () => setShowConfigModal(true) },
+          { type: 'button', className: 'btn btn-sm', onClick: () => setShowConfigModal(true) },
           '⚙ Ajustes'
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: `btn btn-sm desktop-only ${desktopFormOpen ? '' : 'btn-primary'}`,
+            onClick: () => setDesktopFormOpen(!desktopFormOpen),
+          },
+          desktopFormOpen ? '▴ Ocultar alta' : '+ Movimiento'
         )
       )
     ),
 
-    // Assisted Sync Banner from Portfolio Snapshot
     pendingSnapshotSync
       ? h(
           'div',
@@ -1003,107 +936,397 @@ export function BudgetView({
           h(
             'div',
             null,
-            h('strong', null, 'Cartera sincronizada: '),
-            `Nueva aportación de `,
+            'Aportación a fondos detectada: ',
             h('strong', { className: 'num' }, formatEUR(pendingSnapshotSync.amount)),
-            ` el ${formatDateES(pendingSnapshotSync.date)}. ¿Anotar en Inversión del 50/30/20?`
+            ` (${formatDateES(pendingSnapshotSync.date)}). ¿Anotar en Inversión?`
           ),
           h(
             'div',
             { className: 'toolbar-group' },
-            h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: onAcceptSnapshotSync }, 'Sí, anotar'),
+            h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: onAcceptSnapshotSync }, 'Anotar'),
             h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onDismissSnapshotSync }, 'Omitir')
           )
         )
       : null,
 
-    // Clean 4-Card Period KPI Strip (Symmetric 2x2 on iPhone)
+    // FLUJO 2 — Strip Esencial (Disponible mes, Estado 50/30/20, Ritmo diario, Colchón/Emergencia)
     h(
-      'div',
-      { className: 'kpi-grid' },
+      'section',
+      { className: 'essential-strip num' },
+      // 1. Disponible mes
       h(
         'div',
-        { className: 'kpi-card' },
-        h('div', { className: 'kpi-label' }, 'Ingresos'),
-        h('div', { className: 'kpi-value num' }, formatEUR(summary.totalIncome)),
-        h('div', { className: 'kpi-meta num' }, `Fijos ${formatEUR(summary.fixedIncome)}`)
-      ),
-      h(
-        'div',
-        { className: 'kpi-card' },
-        h('div', { className: 'kpi-label' }, 'Consumo (50+30)'),
-        h('div', { className: 'kpi-value num' }, formatEUR(summary.totalConsumption)),
+        { className: 'strip-card' },
         h(
           'div',
-          { className: 'kpi-meta num' },
+          { className: 'strip-label-row' },
+          h('span', { className: 'strip-label' }, 'Disponible para gastar'),
           h(
-            'span',
+            'button',
             {
-              className: `badge ${
-                summary.consumptionPct <= settings.targets.needs + settings.targets.wants ? 'badge-good' : 'badge-warn'
-              }`,
+              type: 'button',
+              className: 'icon-btn',
+              style: { width: '24px', height: '24px' },
+              onClick: () => setShowReconcileModal(true),
+              title: 'Cuadrar liquidez real',
+              'aria-label': 'Cuadrar liquidez real',
             },
-            `${formatPct(summary.consumptionPct)}`
-          ),
-          summary.reimbursementsTotal > 0 ? h('span', null, `-${formatEUR(summary.reimbursementsTotal)} reemb.`) : null
-        )
-      ),
-      h(
-        'div',
-        { className: 'kpi-card' },
-        h('div', { className: 'kpi-label' }, `Ahorro + Inv. (${summary.futureTargetPct}%)`),
-        h('div', { className: 'kpi-value num' }, formatEUR(summary.totalFutureBlock)),
-        h(
-          'div',
-          { className: 'kpi-meta num' },
-          h(
-            'span',
-            {
-              className: `badge ${
-                summary.totalFutureBlock >= summary.futureTargetAmount && summary.futureTargetAmount > 0
-                  ? 'badge-good'
-                  : 'badge-warn'
-              }`,
-            },
-            `${formatPct(summary.futureActualPct)}`
-          ),
-          h('span', null, `Meta ${formatEUR(summary.futureTargetAmount)}`)
-        )
-      ),
-      h(
-        'div',
-        { className: 'kpi-card' },
-        h('div', { className: 'kpi-label' }, 'Ritmo Diario Hoy'),
-        h(
-          'div',
-          { className: `kpi-value num ${liquidBalances.spendableBalance >= 0 ? 'text-good' : 'text-danger'}` },
-          `${formatEUR(globalPos.dailyPaceEUR)}/d`
+            h(IconEdit, null)
+          )
         ),
-        h('div', { className: 'kpi-meta num' }, `${globalPos.daysRemainingInMonth} días hasta fin de mes`)
+        h(
+          'div',
+          { className: `strip-value ${liquidBalances.spendableBalance < 0 ? 'text-danger' : ''}` },
+          formatEUR(liquidBalances.spendableBalance)
+        ),
+        h('div', { className: 'strip-sub' }, `Liquidez total ${formatEUR(liquidBalances.totalAvailable)}`)
+      ),
+
+      // 2. Estado 50/30/20
+      h(
+        'div',
+        { className: 'strip-card' },
+        h(
+          'div',
+          { className: 'strip-label-row' },
+          h('span', { className: 'strip-label' }, 'Estado 50/30/20'),
+          consumptionExceeded
+            ? h('span', { className: 'badge badge-danger' }, 'Desviado')
+            : null
+        ),
+        h('div', { className: 'strip-value' }, formatEUR(summary.totalConsumption)),
+        h(
+          'div',
+          { className: 'strip-sub' },
+          `${formatPct(summary.consumptionPct)} consumo · ${formatPct(summary.futureActualPct)} ahorro/inv.`
+        )
+      ),
+
+      // 3. Ritmo diario
+      h(
+        'div',
+        { className: 'strip-card' },
+        h('span', { className: 'strip-label' }, 'Ritmo diario'),
+        h('div', { className: 'strip-value' }, `${formatEUR(globalPos.dailyPaceEUR)}/día`),
+        h('div', { className: 'strip-sub' }, `${globalPos.daysRemainingInMonth} días hasta fin de mes`)
+      ),
+
+      // 4. Colchón / Emergencia
+      h(
+        'div',
+        { className: 'strip-card' },
+        h(
+          'div',
+          { className: 'strip-label-row' },
+          h('span', { className: 'strip-label' }, 'Colchón / Emergencia'),
+          h('span', { style: { fontSize: '11.5px', color: 'var(--text-muted)' } }, formatPct(globalPos.emergencyGoalPct))
+        ),
+        h('div', { className: 'strip-value' }, formatEUR(liquidBalances.emergencyFund)),
+        h(
+          'div',
+          null,
+          h(
+            'div',
+            { className: 'progress-track', style: { marginBottom: '5px' } },
+            h('div', {
+              className: 'progress-fill',
+              style: { width: `${globalPos.emergencyGoalPct}%`, background: 'var(--savings-color)' },
+            })
+          ),
+          h(
+            'div',
+            { className: 'strip-sub' },
+            globalPos.emergencyMonthsCovered !== null
+              ? `${globalPos.emergencyMonthsCovered.toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} meses · Patr. ${formatEUR(globalPos.netWorth)}`
+              : `Meta ${formatEUR(globalPos.emergencyGoal)} · Patr. ${formatEUR(globalPos.netWorth)}`
+          )
+        )
       )
     ),
 
-    // 4 Differentiated Blocks (Clean BBVA Cards)
+    // FLUJO 1 EN ESCRITORIO — Barra Compacta Colapsable (1 fila horizontal, orden obligatorio)
+    desktopFormOpen
+      ? h(
+          'section',
+          { className: 'desktop-quick-bar desktop-only', ref: desktopBarRef },
+          h(
+            'form',
+            { onSubmit: handleDesktopSubmit },
+            h(
+              'div',
+              { className: 'desktop-quick-row' },
+              // 1. Importe
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, editingTxId ? 'Editando (€)' : 'Importe (€)'),
+                h('input', {
+                  type: 'text',
+                  ref: desktopAmountRef,
+                  'data-kb-field': 'true',
+                  inputMode: 'decimal',
+                  placeholder: '0,00',
+                  className: 'input num',
+                  style: { fontWeight: '700' },
+                  value: txAmount,
+                  onKeyDown: handleTextArrowKey,
+                  onChange: (e) => setTxAmount(e.target.value),
+                  required: true,
+                })
+              ),
+
+              // 2. Tipo / Bloque 50/30/20
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, 'Tipo / Bloque'),
+                h(
+                  'select',
+                  {
+                    className: 'select',
+                    'data-kb-field': 'true',
+                    value: uType,
+                    onKeyDown: (e) => {
+                      const idx = UNIFIED_TYPES.findIndex((x) => x.id === uType);
+                      if (e.key === 'ArrowDown') { e.preventDefault(); moveFieldFocus(e.currentTarget, 1); }
+                      else if (e.key === 'ArrowUp') { e.preventDefault(); moveFieldFocus(e.currentTarget, -1); }
+                      else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        const step = e.key === 'ArrowRight' ? 1 : -1;
+                        const next = UNIFIED_TYPES[(idx + step + UNIFIED_TYPES.length) % UNIFIED_TYPES.length];
+                        setUType(next.id);
+                      } else if (e.key === 'Enter') { e.preventDefault(); handleDesktopSubmit(e); }
+                    },
+                    onChange: (e) => setUType(e.target.value),
+                  },
+                  UNIFIED_TYPES.map((t) => h('option', { key: t.id, value: t.id }, t.short))
+                )
+              ),
+
+              // 3. Concepto
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, 'Concepto'),
+                h('input', {
+                  type: 'text',
+                  list: 'concept-memory-datalist',
+                  'data-kb-field': 'true',
+                  className: 'input',
+                  placeholder: 'Ej: Mercadona, Gasolina, Nómina...',
+                  value: txConcept,
+                  onKeyDown: handleTextArrowKey,
+                  onChange: (e) => handleDesktopConceptChange(e.target.value),
+                })
+              ),
+
+              // 4. Categoría
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, activeMode.kind === 'income' ? 'Modalidad' : 'Categoría'),
+                activeMode.kind === 'income'
+                  ? h(
+                      'select',
+                      {
+                        className: 'select',
+                        'data-kb-field': 'true',
+                        value: txIncomeType,
+                        onKeyDown: (e) => {
+                          if (e.key === 'ArrowDown') { e.preventDefault(); moveFieldFocus(e.currentTarget, 1); }
+                          else if (e.key === 'ArrowUp') { e.preventDefault(); moveFieldFocus(e.currentTarget, -1); }
+                          else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                            e.preventDefault();
+                            setTxIncomeType(txIncomeType === 'fixed' ? 'variable' : 'fixed');
+                          } else if (e.key === 'Enter') { e.preventDefault(); handleDesktopSubmit(e); }
+                        },
+                        onChange: (e) => setTxIncomeType(e.target.value),
+                      },
+                      h('option', { value: 'fixed' }, 'Ingreso fijo'),
+                      h('option', { value: 'variable' }, 'Ingreso variable')
+                    )
+                  : h(
+                      'select',
+                      {
+                        className: 'select',
+                        'data-kb-field': 'true',
+                        value: effectiveCatId,
+                        onKeyDown: (e) => {
+                          if (e.key === 'ArrowDown') { e.preventDefault(); moveFieldFocus(e.currentTarget, 1); }
+                          else if (e.key === 'ArrowUp') { e.preventDefault(); moveFieldFocus(e.currentTarget, -1); }
+                          else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && candidateCategories.length > 0) {
+                            e.preventDefault();
+                            const cIdx = candidateCategories.findIndex((c) => c.id === effectiveCatId);
+                            const step = e.key === 'ArrowRight' ? 1 : -1;
+                            const nextC =
+                              candidateCategories[(Math.max(0, cIdx) + step + candidateCategories.length) % candidateCategories.length];
+                            if (nextC) setTxCategoryId(nextC.id);
+                          } else if (e.key === 'Enter') { e.preventDefault(); handleDesktopSubmit(e); }
+                        },
+                        onChange: (e) => setTxCategoryId(e.target.value),
+                      },
+                      candidateCategories.map((c) => h('option', { key: c.id, value: c.id }, c.name))
+                    )
+              ),
+
+              // 5. Fecha
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, 'Fecha'),
+                h('input', {
+                  type: 'date',
+                  'data-kb-field': 'true',
+                  className: 'input num',
+                  value: txDate,
+                  onKeyDown: (e) => {
+                    if (e.key === 'ArrowDown') { e.preventDefault(); moveFieldFocus(e.currentTarget, 1); }
+                    else if (e.key === 'ArrowUp') { e.preventDefault(); moveFieldFocus(e.currentTarget, -1); }
+                    else if (e.key === 'ArrowLeft') { e.preventDefault(); setTxDate(shiftISODate(txDate, -1)); }
+                    else if (e.key === 'ArrowRight') { e.preventDefault(); setTxDate(shiftISODate(txDate, 1)); }
+                  },
+                  onChange: (e) => setTxDate(e.target.value),
+                  required: true,
+                })
+              ),
+
+              // Submit
+              h(
+                'div',
+                { style: { display: 'flex', gap: '6px' } },
+                h(
+                  'button',
+                  { type: 'submit', 'data-kb-field': 'true', className: 'btn btn-primary' },
+                  editingTxId ? 'Guardar' : '+ Añadir'
+                ),
+                editingTxId
+                  ? h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: resetDesktopForm }, '✕')
+                  : null
+              )
+            ),
+
+            // Subtle suggestion strip + optional note/extra toggle
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginTop: '10px' } },
+              h(
+                'div',
+                { className: 'quick-chips scroll-x', style: { flex: 1 } },
+                suggestions.map((sug) =>
+                  editingShortcuts && sug.rawShortcutId
+                    ? h(
+                        'button',
+                        {
+                          key: sug.key,
+                          type: 'button',
+                          className: 'chip-btn',
+                          style: { borderColor: 'var(--danger)', color: 'var(--danger)' },
+                          onClick: () => handleDeleteShortcut(sug.rawShortcutId),
+                        },
+                        `✕ ${sug.label}`
+                      )
+                    : h(
+                        'button',
+                        {
+                          key: sug.key,
+                          type: 'button',
+                          className: 'chip-btn num',
+                          onClick: () => applyDesktopSuggestion(sug),
+                        },
+                        sug.label
+                      )
+                ),
+                txConcept.trim() && !editingShortcuts
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'chip-btn',
+                        style: { borderStyle: 'dashed', color: 'var(--accent)' },
+                        onClick: handleSaveCurrentAsShortcut,
+                      },
+                      '+ Guardar atajo'
+                    )
+                  : null,
+                quickShortcuts.length > 0
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'chip-btn',
+                        style: { padding: '4px 8px' },
+                        onClick: () => setEditingShortcuts(!editingShortcuts),
+                        title: 'Editar atajos',
+                      },
+                      editingShortcuts ? '✓' : '✎'
+                    )
+                  : null
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-ghost btn-sm',
+                  style: { fontSize: '11.5px', padding: '3px 7px' },
+                  onClick: () => setShowDesktopExtra(!showDesktopExtra),
+                },
+                showDesktopExtra ? '▴ Menos' : '▾ Nota / Colchón'
+              )
+            ),
+
+            showDesktopExtra
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px', marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border-color)' } },
+                  h('input', {
+                    type: 'text',
+                    className: 'input',
+                    style: { flex: '1 1 240px' },
+                    placeholder: 'Nota adicional (opcional)...',
+                    value: txNotes,
+                    onChange: (e) => setTxNotes(e.target.value),
+                  }),
+                  activeMode.kind === 'expense'
+                    ? h(
+                        'label',
+                        { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', color: 'var(--text-secondary)', cursor: 'pointer' } },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: txCoveredBySavings,
+                          onChange: (e) => setTxCoveredBySavings(e.target.checked),
+                        }),
+                        'Cubierto con colchón de emergencia'
+                      )
+                    : null
+                )
+              : null
+          )
+        )
+      : null,
+
+    // FLUJO 2 — 4 Bloques 50/30/20 (Sub-desgloses colapsados por defecto, semáforo solo en desviación relevante)
     h(
-      'div',
+      'section',
       { className: 'blocks-grid' },
       ['needs', 'wants', 'savings', 'investment'].map((bKey) => {
         const blk = summary.blocks[bKey];
         const barPct = Math.min(100, Math.round(blk.progressRatio * 100));
         const isExpanded = Boolean(expandedBlocks[bKey]);
+        const isOverConsumption = blk.isConsumption && summary.totalIncome > 0 && blk.remainingEUR < 0;
+        const isGoalMet = !blk.isConsumption && summary.totalIncome > 0 && blk.targetAmount > 0 && blk.deviationEUR >= 0;
 
-        let statusBadge = h('span', { className: 'badge badge-neutral' }, `Meta ${blk.targetPct}%`);
+        let deviationNode = h('span', { style: { fontSize: '12px', color: 'var(--text-muted)' } }, `Meta ${blk.targetPct}%`);
         if (summary.totalIncome > 0) {
           if (blk.isConsumption) {
-            statusBadge =
-              blk.remainingEUR >= 0
-                ? h('span', { className: 'badge badge-good' }, `Quedan ${formatEUR(blk.remainingEUR)}`)
-                : h('span', { className: 'badge badge-danger' }, `+${formatEUR(Math.abs(blk.remainingEUR))} s/ meta`);
+            deviationNode = isOverConsumption
+              ? h('span', { className: 'badge badge-danger num' }, `Excedido +${formatEUR(Math.abs(blk.remainingEUR))}`)
+              : h('span', { className: 'num', style: { fontSize: '12px', color: 'var(--text-secondary)' } }, `Margen ${formatEUR(blk.remainingEUR)}`);
           } else {
-            statusBadge =
-              blk.deviationEUR >= 0
-                ? h('span', { className: 'badge badge-good' }, `Cumplido (${formatSignedEUR(blk.deviationEUR)})`)
-                : h('span', { className: 'badge badge-warn' }, `Faltan ${formatEUR(Math.abs(blk.deviationEUR))}`);
+            deviationNode = isGoalMet
+              ? h('span', { className: 'num text-good', style: { fontSize: '12px', fontWeight: '600' } }, 'Objetivo cumplido')
+              : blk.targetAmount > 0
+              ? h('span', { className: 'num', style: { fontSize: '12px', color: 'var(--text-muted)' } }, `Faltan ${formatEUR(Math.abs(blk.deviationEUR))}`)
+              : h('span', { style: { fontSize: '12px', color: 'var(--text-muted)' } }, 'Meta 0%');
           }
         }
 
@@ -1113,82 +1336,62 @@ export function BudgetView({
 
         return h(
           'div',
-          { key: bKey, className: 'card', style: { borderTop: `3px solid ${blk.color}` } },
+          { key: bKey, className: 'card', style: { padding: '16px 18px' } },
           h(
-            'div',
-            { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' } },
+            'button',
+            {
+              type: 'button',
+              className: 'block-card-toggle',
+              onClick: () => setExpandedBlocks({ ...expandedBlocks, [bKey]: !isExpanded }),
+              'aria-expanded': String(isExpanded),
+            },
             h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', gap: '7px' } },
-              h('h3', { className: 'card-title' }, blk.shortLabel),
-              h('span', { className: 'badge badge-neutral num' }, `${blk.targetPct}%`)
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' } },
+              h(
+                'div',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
+                h('span', { className: 'legend-dot', style: { background: blk.color } }),
+                h('span', { style: { fontWeight: '600', fontSize: '14px' } }, blk.shortLabel),
+                h('span', { className: 'num', style: { fontSize: '12px', color: 'var(--text-muted)' } }, `${blk.targetPct}%`)
+              ),
+              h(
+                'div',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
+                deviationNode,
+                h('span', { className: `block-chevron ${isExpanded ? 'open' : ''}` }, '▾')
+              )
             ),
-            statusBadge
-          ),
-          h(
-            'div',
-            { className: 'num', style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: '6px', marginBottom: '8px' } },
             h(
               'div',
-              null,
-              h('span', { style: { fontSize: '20px', fontWeight: '800' } }, formatEUR(blk.actualAmount)),
-              summary.totalIncome > 0
-                ? h('span', { style: { color: 'var(--text-muted)', fontSize: '12px', marginLeft: '6px' } }, `/ ${formatEUR(blk.targetAmount)}`)
-                : null
+              { className: 'num', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '8px' } },
+              h(
+                'div',
+                null,
+                h('span', { style: { fontSize: '19px', fontWeight: '700' } }, formatEUR(blk.actualAmount)),
+                summary.totalIncome > 0
+                  ? h('span', { style: { color: 'var(--text-muted)', fontSize: '12px', marginLeft: '6px' } }, `/ ${formatEUR(blk.targetAmount)}`)
+                  : null
+              ),
+              h('span', { style: { fontSize: '12.5px', color: 'var(--text-secondary)', fontWeight: '600' } }, formatPct(blk.actualPct))
             ),
             h(
               'div',
-              { style: { fontSize: '12.5px', fontWeight: '700' } },
-              formatPct(blk.actualPct),
-              summary.totalIncome > 0
-                ? h(
-                    'span',
-                    {
-                      style: { marginLeft: '4px' },
-                      className:
-                        (blk.isConsumption ? blk.deviationPctPoints <= 0 : blk.deviationPctPoints >= 0)
-                          ? 'text-good'
-                          : 'text-danger',
-                    },
-                    `(${formatSignedPct(blk.deviationPctPoints).replace(' %', ' pp')})`
-                  )
-                : null
+              { className: 'progress-track' },
+              h('div', {
+                className: 'progress-fill',
+                style: {
+                  width: `${barPct}%`,
+                  background: isOverConsumption ? 'var(--danger)' : blk.color,
+                },
+              })
             )
           ),
-          h(
-            'div',
-            { className: 'progress-track', style: { marginBottom: '9px' } },
-            h('div', {
-              className: 'progress-fill',
-              style: {
-                width: `${barPct}%`,
-                background: blk.isConsumption && blk.progressRatio > 1 ? 'var(--danger)' : blk.color,
-              },
-            })
-          ),
-          h(
-            'div',
-            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            h(
-              'span',
-              { className: 'num', style: { fontSize: '11.5px', color: 'var(--text-muted)' } },
-              `Desviación: ${formatSignedEUR(blk.deviationEUR)}`
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'btn btn-ghost btn-sm',
-                style: { padding: '3px 7px' },
-                onClick: () => setExpandedBlocks({ ...expandedBlocks, [bKey]: !isExpanded }),
-              },
-              isExpanded ? 'Ocultar ▲' : 'Detalle ▼'
-            )
-          ),
+
           isExpanded
             ? h(
                 'div',
-                { style: { marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' } },
+                { style: { marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' } },
                 activeSubs.length === 0
                   ? h('div', { style: { fontSize: '12px', color: 'var(--text-muted)' } }, 'Sin movimientos en este periodo.')
                   : activeSubs.map((st) =>
@@ -1197,51 +1400,27 @@ export function BudgetView({
                         { key: st.category.id, className: 'num' },
                         h(
                           'div',
-                          { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '6px', fontSize: '12.5px' } },
+                          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12.5px' } },
                           h(
                             'span',
-                            { style: { display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', minWidth: 0 } },
-                            h('span', { className: 'legend-dot', style: { background: st.category.color, flexShrink: 0 } }),
+                            { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0, color: 'var(--text-secondary)' } },
+                            h('span', { className: 'legend-dot', style: { background: st.category.color, width: '6px', height: '6px' } }),
                             st.category.name,
                             st.limitStatus === 'over'
-                              ? h('span', { className: 'badge badge-danger' }, `Tope ${formatEUR(st.effectiveLimit)} superado`)
+                              ? h('span', { className: 'badge badge-danger' }, 'Tope superado')
                               : st.limitStatus === 'warn'
-                              ? h('span', { className: 'badge badge-warn' }, `${Math.round(st.limitPct)}% de tope`)
-                              : null,
-                            st.reimbursed > 0
-                              ? h('span', { className: 'badge badge-good' }, `-${formatEUR(st.reimbursed)}`)
-                              : null,
-                            st.extraordinary > 0
-                              ? h('span', { className: 'badge badge-accent' }, `${formatEUR(st.extraordinary)} c/ ahorro`)
+                              ? h('span', { className: 'badge badge-warn' }, `${Math.round(st.limitPct)}% tope`)
                               : null
                           ),
                           h(
                             'span',
                             null,
-                            h('strong', null, formatEUR(st.net)),
+                            h('strong', { style: { color: 'var(--text-primary)' } }, formatEUR(st.net)),
                             st.effectiveLimit
                               ? h('span', { style: { fontSize: '11px', color: 'var(--text-muted)', marginLeft: '4px' } }, `/ ${formatEUR(st.effectiveLimit)}`)
                               : null
                           )
-                        ),
-                        st.effectiveLimit
-                          ? h(
-                              'div',
-                              { className: 'progress-track', style: { height: '4px', marginTop: '4px' } },
-                              h('div', {
-                                className: 'progress-fill',
-                                style: {
-                                  width: `${Math.min(100, Math.max(0, st.limitPct || 0))}%`,
-                                  background:
-                                    st.limitStatus === 'over'
-                                      ? 'var(--danger)'
-                                      : st.limitStatus === 'warn'
-                                      ? 'var(--warn)'
-                                      : st.category.color,
-                                },
-                              })
-                            )
-                          : null
+                        )
                       )
                     )
               )
@@ -1250,214 +1429,195 @@ export function BudgetView({
       })
     ),
 
-    // Bottom Workspace: Desktop Inline Form (hidden on iPhone <= 760px) + Period Movements List
+    // FLUJO 2 — Simplified Movements List (Full width, clean hierarchy, discreet SVG icons)
     h(
-      'div',
-      { className: 'two-col-layout' },
-      // Desktop Left Column Form
+      'section',
+      { className: 'card' },
       h(
         'div',
-        { className: 'card desktop-only-form', ref: desktopFormRef },
+        { className: 'card-header' },
         h(
           'div',
-          { className: 'card-header', style: { marginBottom: '8px' } },
-          h('h3', { className: 'card-title' }, editingTxId ? 'Editar Movimiento' : 'Nuevo Movimiento'),
-          editingTxId
-            ? h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => resetForm('expense') }, 'Cancelar')
-            : null
+          null,
+          h('h3', { className: 'card-title' }, 'Movimientos'),
+          h('p', { className: 'card-subtitle num' }, `${filteredPeriodTxs.length} registros en ${periodBounds.label}`)
         ),
-        renderMovementFormBody()
-      ),
-
-      // Right Column (Full Width on iPhone): Period Movements List
-      h(
-        'div',
-        { className: 'card' },
         h(
           'div',
-          { className: 'card-header' },
+          { className: 'toolbar-group' },
+          h('input', {
+            type: 'text',
+            className: 'input',
+            style: { flex: '1 1 150px', minWidth: 0, padding: '6px 10px', fontSize: '12.5px' },
+            placeholder: 'Buscar concepto...',
+            value: searchQuery,
+            onChange: (e) => setSearchQuery(e.target.value),
+          }),
           h(
-            'div',
-            null,
-            h('h3', { className: 'card-title' }, `Movimientos · ${periodBounds.label}`),
-            h('p', { className: 'card-subtitle' }, `${filteredPeriodTxs.length} registros`)
-          ),
-          h(
-            'div',
-            { className: 'toolbar-group' },
-            h('input', {
-              type: 'text',
-              className: 'input',
-              style: { flex: '1 1 135px', minWidth: 0, padding: '6px 10px', fontSize: '12.5px' },
-              placeholder: 'Buscar...',
-              value: searchQuery,
-              onChange: (e) => setSearchQuery(e.target.value),
-            }),
-            h(
-              'select',
-              {
-                className: 'select',
-                style: { flex: '1 1 130px', minWidth: 0, padding: '6px 10px', fontSize: '12.5px' },
-                value: listFilter,
-                onChange: (e) => setListFilter(e.target.value),
-              },
-              h('option', { value: 'ALL' }, 'Todos'),
-              h('option', { value: 'income' }, 'Ingresos'),
-              h('option', { value: 'needs' }, 'Necesidades'),
-              h('option', { value: 'wants' }, 'Deseos'),
-              h('option', { value: 'savings' }, 'Ahorro líquido'),
-              h('option', { value: 'investment' }, 'Inversión'),
-              h('option', { value: 'reimbursement' }, 'Reembolsos')
-            )
-          )
-        ),
-
-        filteredPeriodTxs.length === 0
-          ? h('div', { className: 'empty-state' }, 'Sin movimientos en este periodo.')
-          : h(
-              'div',
-              { className: 'table-wrap' },
-              h(
-                'table',
-                { className: 'data-table mobile-cards' },
-                h(
-                  'thead',
-                  null,
-                  h(
-                    'tr',
-                    null,
-                    h('th', null, 'Fecha'),
-                    h('th', null, 'Concepto'),
-                    h('th', null, 'Categoría'),
-                    h('th', { className: 'text-right' }, 'Importe'),
-                    h('th', { className: 'text-right' }, 'Acciones')
-                  )
-                ),
-                h(
-                  'tbody',
-                  null,
-                  filteredPeriodTxs.map((tx) => {
-                    const cat = categories.find((c) => c.id === tx.categoryId);
-                    const bMeta = tx.block ? BLOCK_META[tx.block] : null;
-                    let badgeClass = 'badge-neutral';
-                    let typeLabel = '';
-                    let amountPrefix = '-';
-                    let amountClass = '';
-
-                    if (tx.kind === 'income') {
-                      badgeClass = 'badge-good';
-                      typeLabel = tx.incomeType === 'variable' ? 'Ingreso variable' : 'Ingreso fijo';
-                      amountPrefix = '+';
-                      amountClass = 'text-good';
-                    } else if (tx.kind === 'reimbursement') {
-                      badgeClass = 'badge-good';
-                      typeLabel = `Reembolso · ${cat ? cat.name : ''}`;
-                      amountPrefix = '+';
-                      amountClass = 'text-good';
-                    } else if (tx.kind === 'allocation') {
-                      badgeClass = 'badge-accent';
-                      typeLabel = `${bMeta ? bMeta.shortLabel : ''} · ${cat ? cat.name : ''}`;
-                      amountPrefix = '';
-                    } else {
-                      badgeClass = tx.block === 'needs' ? 'badge-neutral' : 'badge-warn';
-                      typeLabel = `${bMeta ? bMeta.shortLabel : ''} · ${cat ? cat.name : ''}`;
-                    }
-
-                    return h(
-                      'tr',
-                      { key: tx.id },
-                      h('td', { 'data-label': 'Fecha', className: 'num', style: { whiteSpace: 'nowrap' } }, formatDateES(tx.date)),
-                      h(
-                        'td',
-                        { 'data-label': 'Concepto' },
-                        h('div', { style: { fontWeight: '600' } }, tx.concept),
-                        tx.coveredBySavings
-                          ? h('span', { className: 'badge badge-accent', style: { marginTop: '2px' } }, 'C/ Fondo emergencia')
-                          : null,
-                        tx.notes ? h('div', { style: { fontSize: '11.5px', color: 'var(--text-muted)' } }, tx.notes) : null
-                      ),
-                      h('td', { 'data-label': 'Categoría' }, h('span', { className: `badge ${badgeClass}` }, typeLabel)),
-                      h(
-                        'td',
-                        { 'data-label': 'Importe', className: `text-right num ${amountClass}`, style: { fontWeight: '700', whiteSpace: 'nowrap' } },
-                        `${amountPrefix}${formatEUR(tx.amount)}`
-                      ),
-                      h(
-                        'td',
-                        { 'data-label': 'Acciones', className: 'text-right', style: { whiteSpace: 'nowrap' } },
-                        h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: () => handleEditTx(tx) }, 'Editar'),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'btn btn-ghost btn-sm text-danger',
-                            onClick: async () => {
-                              await deleteTransaction(tx.id);
-                              showToast('Movimiento eliminado.', 'good');
-                            },
-                          },
-                          '✕'
-                        )
-                      )
-                    );
-                  })
-                )
-              )
-            )
-      )
-    ),
-
-    // 5A: Floating Action Button (+ Añadir) exclusively on iPhone / Mobile
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'mobile-fab',
-        onClick: () => {
-          resetForm('expense');
-          setShowMobileFormModal(true);
-          setTimeout(() => {
-            if (amountInputRef.current) amountInputRef.current.focus();
-          }, 40);
-        },
-      },
-      '+ Añadir'
-    ),
-
-    // 5A: iPhone Clean Bottom-Sheet Modal for Adding/Editing Movements
-    showMobileFormModal
-      ? h(
-          'div',
-          {
-            className: 'modal-backdrop',
-            onClick: (e) => {
-              if (e.target === e.currentTarget) setShowMobileFormModal(false);
+            'select',
+            {
+              className: 'select',
+              style: { flex: '1 1 130px', minWidth: 0, padding: '6px 10px', fontSize: '12.5px' },
+              value: listFilter,
+              onChange: (e) => setListFilter(e.target.value),
             },
-          },
-          h(
-            'div',
-            { className: 'modal-panel', ref: mobileFormRef },
-            h(
-              'div',
-              { className: 'modal-header' },
-              h('h3', { className: 'card-title' }, editingTxId ? 'Editar Movimiento' : 'Nuevo Movimiento'),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'btn btn-ghost btn-sm',
-                  onClick: () => {
-                    setEditingTxId(null);
-                    setShowMobileFormModal(false);
-                  },
-                },
-                '✕'
-              )
-            ),
-            h('div', { className: 'modal-body' }, renderMovementFormBody())
+            h('option', { value: 'ALL' }, 'Todos'),
+            h('option', { value: 'needs' }, 'Necesidades'),
+            h('option', { value: 'wants' }, 'Deseos'),
+            h('option', { value: 'savings' }, 'Ahorro'),
+            h('option', { value: 'investment' }, 'Inversión'),
+            h('option', { value: 'income' }, 'Ingresos'),
+            h('option', { value: 'reimbursement' }, 'Reembolsos')
           )
         )
-      : null,
+      ),
+
+      filteredPeriodTxs.length === 0
+        ? h('div', { className: 'empty-state' }, 'Sin movimientos en este periodo.')
+        : h(
+            'div',
+            { className: 'tx-list' },
+            h(
+              'div',
+              { className: 'tx-row tx-head' },
+              h('span', null, 'Concepto'),
+              h('span', null, 'Categoría'),
+              h('span', null, 'Fecha'),
+              h('span', { className: 'text-right' }, 'Importe'),
+              h('span', null, '')
+            ),
+            filteredPeriodTxs.map((tx) => {
+              const cat = categories.find((c) => c.id === tx.categoryId);
+              const isIncome = tx.kind === 'income';
+              const isReimb = tx.kind === 'reimbursement';
+              const isAlloc = tx.kind === 'allocation';
+
+              const dotColor = isIncome
+                ? 'var(--good)'
+                : cat
+                ? cat.color
+                : BLOCK_META[tx.block]?.color || 'var(--text-muted)';
+
+              const catLabel = isIncome
+                ? tx.incomeType === 'variable'
+                  ? 'Ingreso variable'
+                  : 'Ingreso fijo'
+                : isReimb
+                ? `Reembolso · ${cat ? cat.name : 'Gasto'}`
+                : cat
+                ? cat.name
+                : BLOCK_META[tx.block]?.shortLabel || 'Movimiento';
+
+              const amountPrefix = isIncome || isReimb ? '+' : isAlloc ? '' : '-';
+              const amountClass = isIncome || isReimb ? 'text-good' : '';
+
+              return h(
+                'div',
+                { key: tx.id, className: 'tx-row' },
+                // Concept + Mobile compact 2nd line
+                h(
+                  'div',
+                  { style: { minWidth: 0 } },
+                  h('div', { className: 'tx-concept' }, tx.concept),
+                  tx.notes || tx.coveredBySavings
+                    ? h(
+                        'div',
+                        { className: 'tx-submeta' },
+                        tx.coveredBySavings ? h('span', null, 'C/ colchón') : null,
+                        tx.notes ? h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, tx.notes) : null
+                      )
+                    : null,
+                  h(
+                    'div',
+                    { className: 'tx-submeta tx-mobile-meta num', style: { display: 'none', marginTop: '2px' } },
+                    h('span', null, formatDateES(tx.date).slice(0, 5)),
+                    h('span', null, '·'),
+                    h('span', { className: 'legend-dot', style: { background: dotColor, width: '6px', height: '6px' } }),
+                    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, catLabel)
+                  )
+                ),
+
+                // Desktop Category
+                h(
+                  'div',
+                  { className: 'tx-cat-cell' },
+                  h('span', { className: 'legend-dot', style: { background: dotColor, width: '7px', height: '7px' } }),
+                  h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, catLabel)
+                ),
+
+                // Desktop Date
+                h('div', { className: 'tx-date num' }, formatDateES(tx.date)),
+
+                // Desktop Amount + Mobile stacked right side
+                h(
+                  'div',
+                  { className: 'tx-right-mobile' },
+                  h('div', { className: `tx-amount num ${amountClass}` }, `${amountPrefix}${formatEUR(tx.amount)}`),
+                  h(
+                    'div',
+                    { className: 'icon-actions tx-mobile-meta', style: { display: 'none' } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'icon-btn',
+                        onClick: () => handleEditTx(tx),
+                        title: 'Editar',
+                        'aria-label': 'Editar movimiento',
+                      },
+                      h(IconEdit, null)
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'icon-btn danger',
+                        onClick: async () => {
+                          await deleteTransaction(tx.id);
+                          showToast('Movimiento eliminado.', 'good');
+                        },
+                        title: 'Eliminar',
+                        'aria-label': 'Eliminar movimiento',
+                      },
+                      h(IconTrash, null)
+                    )
+                  )
+                ),
+
+                // Desktop Discreet Icon Actions
+                h(
+                  'div',
+                  { className: 'icon-actions desktop-only' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'icon-btn',
+                      onClick: () => handleEditTx(tx),
+                      title: 'Editar',
+                      'aria-label': 'Editar movimiento',
+                    },
+                    h(IconEdit, null)
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'icon-btn danger',
+                      onClick: async () => {
+                        await deleteTransaction(tx.id);
+                        showToast('Movimiento eliminado.', 'good');
+                      },
+                      title: 'Eliminar',
+                      'aria-label': 'Eliminar movimiento',
+                    },
+                    h(IconTrash, null)
+                  )
+                )
+              );
+            })
+          )
+    ),
 
     showRecurringModal
       ? h(RecurringTemplatesModal, {
@@ -1490,9 +1650,6 @@ export function BudgetView({
   );
 }
 
-/**
- * 2A: 1-Click Monthly Recurring Expenses / Income Templates Modal
- */
 function RecurringTemplatesModal({
   templates,
   categories,
@@ -1518,7 +1675,6 @@ function RecurringTemplatesModal({
     );
   };
 
-  // New recurring template fields
   const [kind, setKind] = useState('expense');
   const [concept, setConcept] = useState('');
   const [amount, setAmount] = useState('');
@@ -1569,7 +1725,7 @@ function RecurringTemplatesModal({
       categoryId: tpl.kind === 'income' ? undefined : tpl.categoryId,
       coveredBySavings: false,
     });
-    showToast(`"${tpl.concept}" registrado en ${monthLabel}.`, 'good');
+    showToast(`"${tpl.concept}" registrado.`, 'good');
   };
 
   const handleAddTemplate = async (e) => {
@@ -1595,7 +1751,7 @@ function RecurringTemplatesModal({
     await saveSetting('recurringTemplates', next);
     setConcept('');
     setAmount('');
-    showToast('Movimiento fijo guardado en tu lista mensual.', 'good');
+    showToast('Plantilla fija guardada.', 'good');
   };
 
   const handleDeleteTemplate = async (id) => {
@@ -1611,16 +1767,17 @@ function RecurringTemplatesModal({
     h(
       'div',
       { className: 'modal-panel' },
+      h('div', { className: 'sheet-handle' }),
       h(
         'div',
         { className: 'modal-header' },
         h(
           'div',
           null,
-          h('h3', { className: 'card-title' }, `Movimientos Fijos Mensuales · ${monthLabel}`),
-          h('p', { className: 'card-subtitle' }, 'Aplica tus suscripciones, nómina o recibos del mes en 1 clic sin duplicar.')
+          h('h3', { className: 'card-title' }, `Fijos mensuales · ${monthLabel}`),
+          h('p', { className: 'card-subtitle' }, 'Aplica recibos, suscripciones o nómina sin duplicar.')
         ),
-        h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
+        h('button', { type: 'button', className: 'icon-btn', onClick: onClose }, '✕')
       ),
       h(
         'div',
@@ -1629,29 +1786,19 @@ function RecurringTemplatesModal({
           ? h(
               'div',
               { className: 'sync-banner', style: { marginBottom: '14px' } },
-              h(
-                'span',
-                null,
-                `Tienes `,
-                h('strong', null, `${pendingTemplates.length} fijos pendientes`),
-                ` de anotar en ${monthLabel}.`
-              ),
+              h('span', null, `${pendingTemplates.length} fijos pendientes en ${monthLabel}.`),
               h(
                 'button',
                 { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleApplyAllPending },
-                `⚡ Aplicar los ${pendingTemplates.length} ahora`
+                `Aplicar todos (${pendingTemplates.length})`
               )
             )
           : templates.length > 0
-          ? h(
-              'div',
-              { className: 'alert-box alert-info' },
-              `✓ Todos tus movimientos fijos ya están aplicados en ${monthLabel}.`
-            )
+          ? h('div', { className: 'alert-box alert-info' }, `Todos tus fijos están aplicados en ${monthLabel}.`)
           : null,
 
         templates.length === 0
-          ? h('div', { className: 'empty-state' }, 'Añade abajo tus suscripciones, alquiler o nómina habitual.')
+          ? h('div', { className: 'empty-state' }, 'Añade abajo tus suscripciones o recibos habituales.')
           : h(
               'div',
               { className: 'table-wrap', style: { marginBottom: '18px' } },
@@ -1666,9 +1813,9 @@ function RecurringTemplatesModal({
                     null,
                     h('th', null, 'Día'),
                     h('th', null, 'Concepto'),
-                    h('th', null, 'Tipo / Categoría'),
+                    h('th', null, 'Categoría'),
                     h('th', { className: 'text-right' }, 'Importe'),
-                    h('th', { className: 'text-right' }, 'Estado en Mes')
+                    h('th', { className: 'text-right' }, '')
                   )
                 ),
                 h(
@@ -1680,35 +1827,37 @@ function RecurringTemplatesModal({
                     return h(
                       'tr',
                       { key: tpl.id },
-                      h('td', { 'data-label': 'Día del mes', className: 'num' }, `Día ${tpl.dayOfMonth || 1}`),
-                      h('td', { 'data-label': 'Concepto', style: { fontWeight: '700' } }, tpl.concept),
+                      h('td', { 'data-label': 'Día', className: 'num text-muted' }, `Día ${tpl.dayOfMonth || 1}`),
+                      h('td', { 'data-label': 'Concepto', style: { fontWeight: '600' } }, tpl.concept),
                       h(
                         'td',
-                        { 'data-label': 'Categoría' },
-                        tpl.kind === 'income'
-                          ? h('span', { className: 'badge badge-good' }, 'Ingreso fijo')
-                          : h('span', { className: 'badge badge-neutral' }, cat ? cat.name : BLOCK_META[tpl.block]?.shortLabel || 'Gasto')
+                        { 'data-label': 'Categoría', className: 'text-muted' },
+                        tpl.kind === 'income' ? 'Ingreso fijo' : cat ? cat.name : BLOCK_META[tpl.block]?.shortLabel || 'Gasto'
                       ),
-                      h('td', { 'data-label': 'Importe', className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(tpl.amount)),
+                      h('td', { 'data-label': 'Importe', className: 'text-right num', style: { fontWeight: '600' } }, formatEUR(tpl.amount)),
                       h(
                         'td',
                         { 'data-label': 'Acción', className: 'text-right' },
-                        applied
-                          ? h('span', { className: 'badge badge-good' }, '✓ Aplicado')
-                          : h(
-                              'button',
-                              { type: 'button', className: 'btn btn-sm btn-primary', onClick: () => handleApplySingle(tpl) },
-                              '+ Aplicar'
-                            ),
                         h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'btn btn-ghost btn-sm text-danger',
-                            style: { marginLeft: '4px' },
-                            onClick: () => handleDeleteTemplate(tpl.id),
-                          },
-                          '✕'
+                          'div',
+                          { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                          applied
+                            ? h('span', { className: 'text-good', style: { fontSize: '12px', fontWeight: '600' } }, '✓ Aplicado')
+                            : h(
+                                'button',
+                                { type: 'button', className: 'btn btn-sm btn-primary', onClick: () => handleApplySingle(tpl) },
+                                'Aplicar'
+                              ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'icon-btn danger',
+                              onClick: () => handleDeleteTemplate(tpl.id),
+                              title: 'Eliminar plantilla',
+                            },
+                            h(IconTrash, null)
+                          )
                         )
                       )
                     );
@@ -1717,7 +1866,7 @@ function RecurringTemplatesModal({
               )
             ),
 
-        h('h4', { style: { margin: '0 0 10px', fontSize: '13.5px' } }, 'Añadir nueva plantilla mensual fija'),
+        h('h4', { style: { margin: '0 0 10px', fontSize: '13px', fontWeight: '600' } }, 'Nueva plantilla fija'),
         h(
           'form',
           { onSubmit: handleAddTemplate, className: 'form-grid' },
@@ -1743,7 +1892,7 @@ function RecurringTemplatesModal({
               h('input', {
                 type: 'text',
                 className: 'input',
-                placeholder: 'Ej: Netflix, Gimnasio, Nómina...',
+                placeholder: 'Ej: Netflix, Gimnasio...',
                 value: concept,
                 onChange: (e) => setConcept(e.target.value),
                 required: true,
@@ -1814,7 +1963,7 @@ function RecurringTemplatesModal({
                 )
               )
             : null,
-          h('button', { type: 'submit', className: 'btn btn-good' }, '+ Guardar en Fijos Mensuales')
+          h('button', { type: 'submit', className: 'btn btn-primary' }, '+ Guardar plantilla')
         )
       ),
       h(
@@ -1844,7 +1993,7 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
     const newInitSavings = round2(targetEmerg - liquidBalances.txEmergencyFlow);
     await saveSetting('cashBalanceAdjustment', newCashAdj);
     await saveSetting('initialLiquidSavings', newInitSavings);
-    showToast(`Presupuesto cuadrado a ${formatEUR(targetTotal)}.`, 'good');
+    showToast(`Liquidez cuadrada a ${formatEUR(targetTotal)}.`, 'good');
     onClose();
   };
 
@@ -1853,12 +2002,13 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
     { className: 'modal-backdrop', onClick: (e) => e.target === e.currentTarget && onClose() },
     h(
       'div',
-      { className: 'modal-panel', style: { maxWidth: '480px' } },
+      { className: 'modal-panel modal-sm' },
+      h('div', { className: 'sheet-handle' }),
       h(
         'div',
         { className: 'modal-header' },
-        h('h3', { className: 'card-title' }, 'Cuadrar Presupuesto Disponible'),
-        h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
+        h('h3', { className: 'card-title' }, 'Cuadrar liquidez disponible'),
+        h('button', { type: 'button', className: 'icon-btn', onClick: onClose }, '✕')
       ),
       h(
         'form',
@@ -1868,8 +2018,8 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
           { className: 'modal-body' },
           h(
             'p',
-            { style: { margin: '0 0 14px', fontSize: '13px', color: 'var(--text-secondary)' } },
-            'Indica tu liquidez total hoy (gasto disponible + fondo de emergencia). Cada nuevo ingreso o gasto lo actualizará automáticamente al céntimo.'
+            { style: { margin: '0 0 14px', fontSize: '12.5px', color: 'var(--text-secondary)' } },
+            'Introduce tu liquidez total actual (disponible para gastar + colchón de emergencia).'
           ),
           h(
             'div',
@@ -1877,7 +2027,7 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
             h(
               'div',
               { className: 'field' },
-              h('label', null, 'Liquidez Total Real (€) — Gasto + Fondo emergencia'),
+              h('label', null, 'Liquidez total real (€)'),
               h('input', {
                 type: 'text',
                 inputMode: 'decimal',
@@ -1891,7 +2041,7 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
             h(
               'div',
               { className: 'field' },
-              h('label', null, 'De ese total, ¿cuánto es tu Fondo de Emergencia (€)?'),
+              h('label', null, 'De ese total, colchón / emergencia (€)'),
               h('input', {
                 type: 'text',
                 inputMode: 'decimal',
@@ -1906,19 +2056,17 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
               {
                 className: 'num',
                 style: {
-                  padding: '11px 14px',
+                  padding: '11px 13px',
                   borderRadius: '8px',
                   background: 'var(--bg-elevated)',
                   border: '1px solid var(--border-color)',
-                  fontSize: '13px',
+                  fontSize: '12.5px',
                 },
               },
               'Para gastar: ',
               h('strong', { className: previewSpendable >= 0 ? 'text-good' : 'text-danger' }, formatEUR(previewSpendable)),
-              ' + Fondo emergencia: ',
-              h('strong', null, formatEUR(targetEmerg)),
-              ' = ',
-              h('strong', null, formatEUR(targetTotal))
+              ' · Colchón: ',
+              h('strong', null, formatEUR(targetEmerg))
             )
           )
         ),
@@ -1926,7 +2074,7 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
           'div',
           { className: 'modal-footer' },
           h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancelar'),
-          h('button', { type: 'submit', className: 'btn btn-primary' }, 'Guardar Cuadre')
+          h('button', { type: 'submit', className: 'btn btn-primary' }, 'Guardar cuadre')
         )
       )
     )
@@ -1947,7 +2095,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatBlock, setNewCatBlock] = useState('needs');
-  const [newCatColor, setNewCatColor] = useState('#1464a5');
+  const [newCatColor, setNewCatColor] = useState('#3b82f6');
 
   const nVal = round2(parseFlexibleNumber(needs) || 0);
   const wVal = round2(parseFlexibleNumber(wants) || 0);
@@ -1970,7 +2118,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
     await saveSetting('emergencyFundGoal', goalVal > 0 ? goalVal : 2000);
     const initBal = round2(parseFlexibleNumber(initialCushion) || 0);
     await saveSetting('initialLiquidSavings', initBal);
-    showToast('Configuración 50/30/20 actualizada.', 'good');
+    showToast('Ajustes actualizados.', 'good');
     onClose();
   };
 
@@ -2001,19 +2149,20 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
     h(
       'div',
       { className: 'modal-panel modal-lg' },
+      h('div', { className: 'sheet-handle' }),
       h(
         'div',
         { className: 'modal-header' },
-        h('h3', { className: 'card-title' }, 'Ajustes 50/30/20, Fondo de Emergencia y Topes Mensuales'),
-        h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
+        h('h3', { className: 'card-title' }, 'Ajustes 50/30/20 y Categorías'),
+        h('button', { type: 'button', className: 'icon-btn', onClick: onClose }, '✕')
       ),
       h(
         'div',
         { className: 'modal-body' },
-        h('h4', { style: { margin: '0 0 10px', fontSize: '13.5px' } }, '1. Porcentajes 50/30/20 y Meta de Emergencia'),
+        h('h4', { style: { margin: '0 0 10px', fontSize: '13px', fontWeight: '600' } }, '1. Distribución objetivo (suma 100%)'),
         h(
           'div',
-          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginBottom: '10px' } },
+          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '10px', marginBottom: '10px' } },
           h('div', { className: 'field' }, h('label', null, 'Necesidades (%)'), h('input', { type: 'text', className: 'input num', value: needs, onChange: (e) => setNeeds(e.target.value) })),
           h('div', { className: 'field' }, h('label', null, 'Deseos (%)'), h('input', { type: 'text', className: 'input num', value: wants, onChange: (e) => setWants(e.target.value) })),
           h('div', { className: 'field' }, h('label', null, 'Ahorro líquido (%)'), h('input', { type: 'text', className: 'input num', value: savings, onChange: (e) => setSavings(e.target.value) })),
@@ -2021,8 +2170,8 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
         ),
         h(
           'div',
-          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', fontSize: '12.5px' } },
-          h('span', null, `Ahorro + Inversión: `, h('strong', { className: 'num' }, formatPct(sVal + iVal))),
+          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', fontSize: '12px', color: 'var(--text-secondary)' } },
+          h('span', null, `Bloque ahorro + inversión: `, h('strong', { className: 'num' }, formatPct(sVal + iVal))),
           h('span', { className: `badge num ${Math.abs(sumPct - 100) < 0.01 ? 'badge-good' : 'badge-danger'}` }, `Suma: ${formatPct(sumPct)}`)
         ),
         h(
@@ -2031,7 +2180,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
           h(
             'div',
             { className: 'field' },
-            h('label', null, 'Meta Objetivo Fondo de Emergencia (€)'),
+            h('label', null, 'Meta Fondo de Emergencia (€)'),
             h('input', {
               type: 'text',
               inputMode: 'decimal',
@@ -2055,16 +2204,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
         ),
 
         h('hr', { style: { border: 'none', borderTop: '1px solid var(--border-color)', margin: '16px 0' } }),
-        h(
-          'h4',
-          { style: { margin: '0 0 6px', fontSize: '13.5px' } },
-          '2. Subcategorías y Topes Mensuales Opcionales (€/mes)'
-        ),
-        h(
-          'p',
-          { style: { margin: '0 0 12px', fontSize: '12px', color: 'var(--text-muted)' } },
-          'Si indicas un tope mensual en una subcategoría (ej. 120 € en Ocio), la tarjeta te avisará al llegar al 80% y al superarlo.'
-        ),
+        h('h4', { style: { margin: '0 0 6px', fontSize: '13px', fontWeight: '600' } }, '2. Subcategorías y topes mensuales (€/mes)'),
         h(
           'form',
           { onSubmit: handleAddCategory, style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' } },
@@ -2078,25 +2218,25 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
           }),
           h(
             'select',
-            { className: 'select', style: { width: '175px' }, value: newCatBlock, onChange: (e) => setNewCatBlock(e.target.value) },
+            { className: 'select', style: { width: '165px' }, value: newCatBlock, onChange: (e) => setNewCatBlock(e.target.value) },
             Object.values(BLOCK_META).map((b) => h('option', { key: b.key, value: b.key }, b.shortLabel))
           ),
           h('input', {
             type: 'color',
             value: newCatColor,
             onChange: (e) => setNewCatColor(e.target.value),
-            style: { width: '42px', height: '36px', padding: '2px', border: '1px solid var(--border-strong)', borderRadius: '6px', background: 'transparent', cursor: 'pointer' },
+            style: { width: '40px', height: '36px', padding: '2px', border: '1px solid var(--border-strong)', borderRadius: '6px', background: 'transparent', cursor: 'pointer' },
           }),
-          h('button', { type: 'submit', className: 'btn btn-good' }, '+ Añadir')
+          h('button', { type: 'submit', className: 'btn btn-primary' }, '+ Añadir')
         ),
         h(
           'div',
-          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' } },
+          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '12px' } },
           Object.values(BLOCK_META).map((b) =>
             h(
               'div',
-              { key: b.key, style: { background: 'var(--bg-elevated)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' } },
-              h('div', { style: { fontWeight: '700', fontSize: '12.5px', color: b.color, marginBottom: '8px' } }, b.shortLabel),
+              { key: b.key, style: { background: 'var(--bg-elevated)', padding: '11px 13px', borderRadius: '8px', border: '1px solid var(--border-color)' } },
+              h('div', { style: { fontWeight: '600', fontSize: '12.5px', color: 'var(--text-primary)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' } }, h('span', { className: 'legend-dot', style: { background: b.color } }), b.shortLabel),
               categories
                 .filter((c) => c.block === b.key)
                 .map((c) =>
@@ -2109,7 +2249,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
                     h(
                       'span',
                       { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 } },
-                      h('span', { className: 'legend-dot', style: { background: c.color, flexShrink: 0 } }),
+                      h('span', { className: 'legend-dot', style: { background: c.color, width: '6px', height: '6px' } }),
                       h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, c.name)
                     ),
                     b.isConsumption
@@ -2118,21 +2258,21 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
                           inputMode: 'decimal',
                           className: 'input num',
                           placeholder: 'Tope €',
-                          title: 'Tope mensual opcional (€)',
                           defaultValue: c.monthlyLimit ? String(c.monthlyLimit).replace('.', ',') : '',
                           onBlur: (e) => handleUpdateCatLimit(c, e.target.value),
-                          style: { width: '74px', padding: '3px 6px', fontSize: '11.5px', textAlign: 'right' },
+                          style: { width: '70px', padding: '3px 6px', fontSize: '11.5px', textAlign: 'right' },
                         })
                       : null,
                     h(
                       'button',
                       {
                         type: 'button',
-                        className: 'btn btn-ghost btn-sm text-danger',
-                        style: { padding: '2px 6px' },
+                        className: 'icon-btn danger',
+                        style: { width: '24px', height: '24px' },
                         onClick: () => deleteCategory(c.id),
+                        title: 'Eliminar subcategoría',
                       },
-                      '✕'
+                      h(IconTrash, null)
                     )
                   )
                 )
@@ -2144,7 +2284,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
         'div',
         { className: 'modal-footer' },
         h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cerrar'),
-        h('button', { type: 'button', className: 'btn btn-primary', onClick: handleSaveTargets }, 'Guardar Ajustes')
+        h('button', { type: 'button', className: 'btn btn-primary', onClick: handleSaveTargets }, 'Guardar ajustes')
       )
     )
   );

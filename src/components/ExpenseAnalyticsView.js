@@ -1,8 +1,8 @@
-// Module C: Análisis de Gastos de Consumo — Diseño Limpio Estilo BBVA
-// Includes:
+// Module C: Análisis de Gastos de Consumo y Ahorro — Pestaña Secundaria Refinada
+// Preserves all 3 sub-tabs:
 // 1. Evolución y Picos (Crecidas/Bajadas mensuales, comparativa vs media y apilada Necesidades vs Deseos)
-// 2. Calendario Mensual (6.2 — Días 0 € sin gasto, mejor racha y detalle diario al tocar un día)
-// 3. Resumen Anual (6.3 — Comparativa de 12 meses y Tasa de Ahorro % mensual y anual)
+// 2. Calendario Mensual (Días 0 € sin gasto, mejor racha y detalle diario al tocar un día)
+// 3. Resumen Anual (Comparativa de 12 meses y Tasa de Ahorro % mensual y anual)
 
 import { h, useState, useMemo } from '../lib/ui.js';
 import {
@@ -41,12 +41,12 @@ export function ExpenseAnalyticsView({ state }) {
   const [stackedMode, setStackedMode] = useState('blocks'); // 'blocks' | 'subcategories'
   const [includeSavingsCovered, setIncludeSavingsCovered] = useState(false);
 
-  // Calendar state (6.2)
+  // Calendar state
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
   const [selectedDayISO, setSelectedDayISO] = useState(null);
 
-  // Annual summary state (6.3)
+  // Annual summary state
   const [annualYear, setAnnualYear] = useState(now.getFullYear());
 
   const rangeBounds = useMemo(() => {
@@ -111,7 +111,7 @@ export function ExpenseAnalyticsView({ state }) {
   return h(
     'div',
     null,
-    // Clean BBVA Header & Main Sub-Tab Switcher
+    // Page Header & Sub-Tab Switcher
     h(
       'div',
       { className: 'page-header' },
@@ -166,7 +166,7 @@ export function ExpenseAnalyticsView({ state }) {
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 gap: '10px',
-                marginBottom: '14px',
+                marginBottom: '16px',
               },
             },
             h(
@@ -186,7 +186,7 @@ export function ExpenseAnalyticsView({ state }) {
                     { className: 'toolbar-group' },
                     h('input', {
                       type: 'month',
-                      className: 'input',
+                      className: 'input num',
                       style: { width: '142px', padding: '5px 8px' },
                       value: customStart,
                       onChange: (e) => setCustomStart(e.target.value),
@@ -194,7 +194,7 @@ export function ExpenseAnalyticsView({ state }) {
                     h('span', { className: 'text-muted' }, '→'),
                     h('input', {
                       type: 'month',
-                      className: 'input',
+                      className: 'input num',
                       style: { width: '142px', padding: '5px 8px' },
                       value: customEnd,
                       onChange: (e) => setCustomEnd(e.target.value),
@@ -222,7 +222,7 @@ export function ExpenseAnalyticsView({ state }) {
               { className: 'kpi-card' },
               h('div', { className: 'kpi-label' }, 'Gasto del Periodo'),
               h('div', { className: 'kpi-value num' }, formatEUR(analytics.totalPeriodSpending)),
-              h('div', { className: 'kpi-meta' }, `${analytics.activeMonthsCount} meses activos`)
+              h('div', { className: 'kpi-meta num' }, `${analytics.activeMonthsCount} meses activos`)
             ),
             h(
               'div',
@@ -239,12 +239,13 @@ export function ExpenseAnalyticsView({ state }) {
               lastMonth && lastMonth.prevTotal !== null
                 ? h(
                     'div',
-                    { className: 'kpi-meta num' },
-                    h(
-                      'span',
-                      { className: `badge ${lastMonth.deltaPrevEUR <= 0 ? 'badge-good' : 'badge-danger'}` },
-                      `${formatSignedEUR(lastMonth.deltaPrevEUR)} vs ant.`
-                    )
+                    {
+                      className: `kpi-meta num ${
+                        lastMonth.deltaPrevEUR <= 0 ? 'text-good' : 'text-danger'
+                      }`,
+                      style: { fontWeight: '600' },
+                    },
+                    `${formatSignedEUR(lastMonth.deltaPrevEUR)} vs ant.`
                   )
                 : h('div', { className: 'kpi-meta' }, 'Sin mes previo')
             ),
@@ -255,7 +256,7 @@ export function ExpenseAnalyticsView({ state }) {
               h('div', { className: 'kpi-value num' }, highestMonth && highestMonth.total > 0 ? formatEUR(highestMonth.total) : '0,00 €'),
               h(
                 'div',
-                { className: 'kpi-meta' },
+                { className: 'kpi-meta num' },
                 highestMonth && highestMonth.total > 0
                   ? `${highestMonth.label} (${formatSignedPct(highestMonth.deltaMeanPct)} s/ media)`
                   : 'Sin picos'
@@ -265,7 +266,7 @@ export function ExpenseAnalyticsView({ state }) {
 
           h(
             'div',
-            { className: 'card', style: { marginBottom: '16px' } },
+            { className: 'card', style: { marginBottom: '20px' } },
             h(
               'div',
               { className: 'card-header' },
@@ -279,7 +280,7 @@ export function ExpenseAnalyticsView({ state }) {
 
           h(
             'div',
-            { className: 'card', style: { marginBottom: '16px' } },
+            { className: 'card', style: { marginBottom: '20px' } },
             h(
               'div',
               { className: 'card-header' },
@@ -317,8 +318,8 @@ export function ExpenseAnalyticsView({ state }) {
             analytics.peakMonths.length > 0
               ? h(
                   'div',
-                  { className: 'alert-box alert-warn' },
-                  h('strong', null, 'Picos mensuales detectados (>18% s/ media): '),
+                  { className: 'alert-box alert-warn num' },
+                  h('strong', null, 'Picos mensuales (>18% s/ media): '),
                   analytics.peakMonths
                     .map((pm) => `${pm.fullLabel} (${formatEUR(pm.total)})`)
                     .join(' · ')
@@ -367,12 +368,8 @@ export function ExpenseAnalyticsView({ state }) {
                           ),
                           h(
                             'td',
-                            { 'data-label': 'Bloque' },
-                            h(
-                              'span',
-                              { className: `badge ${st.category.block === 'needs' ? 'badge-neutral' : 'badge-warn'}` },
-                              BLOCK_META[st.category.block]?.shortLabel || st.category.block
-                            )
+                            { 'data-label': 'Bloque', className: 'text-muted', style: { fontSize: '12.5px' } },
+                            BLOCK_META[st.category.block]?.shortLabel || st.category.block
                           ),
                           h('td', { 'data-label': 'Total', className: 'text-right num', style: { fontWeight: '700' } }, formatEUR(st.total)),
                           h('td', { 'data-label': 'Media / Mes', className: 'text-right num text-muted' }, formatEUR(st.mean)),
@@ -405,7 +402,7 @@ export function ExpenseAnalyticsView({ state }) {
       : null,
 
     // =========================================================================
-    // SUB-TAB 2: CALENDARIO MENSUAL DE GASTO Y DÍAS 0 € (6.2)
+    // SUB-TAB 2: CALENDARIO MENSUAL DE GASTO Y DÍAS 0 €
     // =========================================================================
     viewTab === 'calendar'
       ? h(
@@ -413,7 +410,7 @@ export function ExpenseAnalyticsView({ state }) {
           null,
           h(
             'div',
-            { className: 'toolbar-group', style: { marginBottom: '14px' } },
+            { className: 'toolbar-group', style: { marginBottom: '16px' } },
             h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftCalMonth(-1) }, '◀'),
             h(
               'select',
@@ -431,7 +428,7 @@ export function ExpenseAnalyticsView({ state }) {
             h(
               'select',
               {
-                className: 'select',
+                className: 'select num',
                 style: { width: 'auto', padding: '6px 10px' },
                 value: calYear,
                 onChange: (e) => {
@@ -444,7 +441,6 @@ export function ExpenseAnalyticsView({ state }) {
             h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftCalMonth(1) }, '▶')
           ),
 
-          // 4 Calendar KPIs
           h(
             'div',
             { className: 'kpi-grid' },
@@ -480,16 +476,16 @@ export function ExpenseAnalyticsView({ state }) {
 
           h(
             'div',
-            { className: 'card', style: { marginBottom: '16px' } },
+            { className: 'card', style: { marginBottom: '20px' } },
             h(
               'div',
               { className: 'card-header' },
               h('h3', { className: 'card-title' }, `Calendario · ${calendarData.label}`),
               h(
                 'div',
-                { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '11.5px' } },
-                h('span', { className: 'badge badge-good' }, 'Verde = Día 0 €'),
-                h('span', { className: 'badge badge-danger' }, 'Rojo = Día gasto alto')
+                { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '11.5px', color: 'var(--text-secondary)' } },
+                h('span', { className: 'legend-item' }, h('span', { className: 'legend-dot', style: { background: 'var(--good)' } }), 'Día 0 €'),
+                h('span', { className: 'legend-item' }, h('span', { className: 'legend-dot', style: { background: 'var(--danger)' } }), 'Gasto alto')
               )
             ),
             h(
@@ -534,14 +530,14 @@ export function ExpenseAnalyticsView({ state }) {
                       'span',
                       {
                         style: {
-                          fontWeight: d.isToday ? '900' : '700',
+                          fontWeight: d.isToday ? '800' : '600',
                           color: d.isToday ? 'var(--accent)' : 'var(--text-primary)',
                         },
                       },
                       d.day
                     ),
                     d.incomeTotal > 0 || d.allocationTotal > 0
-                      ? h('span', { style: { width: '6px', height: '6px', borderRadius: '50%', background: 'var(--accent)' } })
+                      ? h('span', { style: { width: '5px', height: '5px', borderRadius: '50%', background: 'var(--accent)' } })
                       : null
                   ),
                   h(
@@ -549,7 +545,7 @@ export function ExpenseAnalyticsView({ state }) {
                     {
                       style: {
                         fontSize: '11px',
-                        fontWeight: '700',
+                        fontWeight: '600',
                         textAlign: 'right',
                         color: d.isZeroSpend
                           ? 'var(--good)'
@@ -565,7 +561,6 @@ export function ExpenseAnalyticsView({ state }) {
             )
           ),
 
-          // Selected Day Breakdown Card
           activeDayObj
             ? h(
                 'div',
@@ -584,7 +579,7 @@ export function ExpenseAnalyticsView({ state }) {
                     )
                   ),
                   activeDayObj.isZeroSpend
-                    ? h('span', { className: 'badge badge-good' }, '✓ Día 0,00 € logrado')
+                    ? h('span', { className: 'text-good', style: { fontSize: '12px', fontWeight: '600' } }, '✓ Día 0,00 €')
                     : null
                 ),
                 activeDayObj.transactions.length === 0
@@ -605,7 +600,7 @@ export function ExpenseAnalyticsView({ state }) {
                               justifyContent: 'space-between',
                               alignItems: 'center',
                               gap: '10px',
-                              padding: '8px 10px',
+                              padding: '9px 12px',
                               borderRadius: '8px',
                               background: 'var(--bg-elevated)',
                               border: '1px solid var(--border-color)',
@@ -614,7 +609,7 @@ export function ExpenseAnalyticsView({ state }) {
                           h(
                             'div',
                             null,
-                            h('div', { style: { fontWeight: '700' } }, tx.concept),
+                            h('div', { style: { fontWeight: '600' } }, tx.concept),
                             h(
                               'div',
                               { style: { fontSize: '11.5px', color: 'var(--text-muted)' } },
@@ -637,7 +632,7 @@ export function ExpenseAnalyticsView({ state }) {
       : null,
 
     // =========================================================================
-    // SUB-TAB 3: RESUMEN ANUAL Y TASA DE AHORRO MENSUAL % (6.3)
+    // SUB-TAB 3: RESUMEN ANUAL Y TASA DE AHORRO MENSUAL %
     // =========================================================================
     viewTab === 'annual'
       ? h(
@@ -645,13 +640,13 @@ export function ExpenseAnalyticsView({ state }) {
           null,
           h(
             'div',
-            { className: 'toolbar-group', style: { marginBottom: '14px' } },
+            { className: 'toolbar-group', style: { marginBottom: '16px' } },
             h('button', { type: 'button', className: 'btn btn-sm', onClick: () => setAnnualYear(annualYear - 1) }, '◀'),
             h(
               'select',
               {
-                className: 'select',
-                style: { width: 'auto', padding: '6px 12px', fontWeight: '700' },
+                className: 'select num',
+                style: { width: 'auto', padding: '6px 12px', fontWeight: '600' },
                 value: annualYear,
                 onChange: (e) => setAnnualYear(Number(e.target.value)),
               },
@@ -668,7 +663,7 @@ export function ExpenseAnalyticsView({ state }) {
               { className: 'kpi-card' },
               h('div', { className: 'kpi-label' }, `Ingresos ${annualYear}`),
               h('div', { className: 'kpi-value num' }, formatEUR(annualData.totalIncome)),
-              h('div', { className: 'kpi-meta' }, `${annualData.activeMonthsCount} meses con actividad`)
+              h('div', { className: 'kpi-meta num' }, `${annualData.activeMonthsCount} meses con actividad`)
             ),
             h(
               'div',
@@ -705,7 +700,7 @@ export function ExpenseAnalyticsView({ state }) {
                 },
                 formatPct(annualData.annualSavingsRatePct)
               ),
-              h('div', { className: 'kpi-meta' }, 'Meta recomendada: ≥ 20,00 %')
+              h('div', { className: 'kpi-meta num' }, 'Meta recomendada: ≥ 20,00 %')
             )
           ),
 
@@ -715,8 +710,12 @@ export function ExpenseAnalyticsView({ state }) {
             h(
               'div',
               { className: 'card-header' },
-              h('h3', { className: 'card-title' }, `Balance Mes a Mes · ${annualYear}`),
-              h('p', { className: 'card-subtitle' }, 'Comparativa de ingresos, consumo 50/30 y tasa real de ahorro (%) por mes.')
+              h(
+                'div',
+                null,
+                h('h3', { className: 'card-title' }, `Balance Mes a Mes · ${annualYear}`),
+                h('p', { className: 'card-subtitle' }, 'Comparativa de ingresos, consumo 50/30 y tasa real de ahorro (%) por mes.')
+              )
             ),
             h(
               'div',
@@ -749,7 +748,7 @@ export function ExpenseAnalyticsView({ state }) {
                       h(
                         'tr',
                         { key: m.ym },
-                        h('td', { 'data-label': 'Mes', style: { fontWeight: '700' } }, m.fullLabel),
+                        h('td', { 'data-label': 'Mes', style: { fontWeight: '600' } }, m.fullLabel),
                         h('td', { 'data-label': 'Ingresos', className: 'text-right num' }, formatEUR(m.income)),
                         h('td', { 'data-label': 'Necesidades', className: 'text-right num' }, formatEUR(m.needs)),
                         h('td', { 'data-label': 'Deseos', className: 'text-right num' }, formatEUR(m.wants)),
@@ -766,22 +765,20 @@ export function ExpenseAnalyticsView({ state }) {
                         ),
                         h(
                           'td',
-                          { 'data-label': 'Tasa de Ahorro', className: 'text-right num' },
-                          m.savingsRatePct !== null
-                            ? h(
-                                'span',
-                                {
-                                  className: `badge ${
-                                    m.savingsRatePct >= 20
-                                      ? 'badge-good'
-                                      : m.savingsRatePct >= 0
-                                      ? 'badge-warn'
-                                      : 'badge-danger'
-                                  }`,
-                                },
-                                formatPct(m.savingsRatePct)
-                              )
-                            : h('span', { className: 'text-muted' }, '—')
+                          {
+                            'data-label': 'Tasa de Ahorro',
+                            className: `text-right num ${
+                              m.savingsRatePct === null
+                                ? 'text-muted'
+                                : m.savingsRatePct >= 20
+                                ? 'text-good'
+                                : m.savingsRatePct < 0
+                                ? 'text-danger'
+                                : 'text-warn'
+                            }`,
+                            style: { fontWeight: '600' },
+                          },
+                          m.savingsRatePct !== null ? formatPct(m.savingsRatePct) : '—'
                         )
                       )
                     )

@@ -1,6 +1,7 @@
-// Module B: Seguimiento de Inversiones — Diseño Limpio Estilo BBVA
-// Includes: Clean Toggleable Daily NAV Updater (2D Arrow-Key Grid), Buy-Only DCA Rebalance Calculator (4.1),
-// Average Buy Price & Drawdown from Peak (4.2), Total & Annualized Return (XIRR/TIR & TWR), and Excel Importer.
+// Module B: Flujo 3 — Consulta de Fondos de Inversión
+// Sober 3-metric portfolio strip, clean curves with toggleable entry labels (off by default),
+// 4-column priority "Posiciones Actuales" with expandable advanced metrics drawer (TAE/XIRR, TWR, coste medio),
+// and intact 2D arrow-key updater, DCA rebalance calculator, ISIN auto-sync, and Excel importer.
 
 import { h, useState, useMemo, useEffect, useRef } from '../lib/ui.js';
 import {
@@ -47,6 +48,7 @@ import {
   PortfolioDonutChart,
   DailyMarketGainChart,
 } from './Charts.js';
+import { IconEdit, IconTrash } from './BudgetView.js';
 
 function shiftISODate(iso, deltaDays) {
   const [y, m, d] = String(iso).split('-').map(Number);
@@ -67,6 +69,8 @@ export function InvestmentsView({
   const [rangeFilter, setRangeFilter] = useState('ALL'); // 'ALL' | '3M' | '1M' | 'YTD'
   const [portfolioChartMode, setPortfolioChartMode] = useState('eur'); // 'eur' | 'pct'
   const [selectedFundChart, setSelectedFundChart] = useState('ALL');
+  const [showFundEntryLabels, setShowFundEntryLabels] = useState(false); // OFF by default per UI/UX spec
+  const [expandedPosIds, setExpandedPosIds] = useState({}); // Advanced fund metrics collapsed by default
   const [activeTool, setActiveTool] = useState(null); // null | 'contribution' | 'update' | 'rebalance'
   const [prefilledBuys, setPrefilledBuys] = useState(null);
   const [syncingNavs, setSyncingNavs] = useState(false);
@@ -80,7 +84,7 @@ export function InvestmentsView({
   // Fund manager quick add
   const [newFundName, setNewFundName] = useState('');
   const [newFundIsin, setNewFundIsin] = useState('');
-  const [newFundColor, setNewFundColor] = useState('#1464a5');
+  const [newFundColor, setNewFundColor] = useState('#3b82f6');
 
   const invData = useMemo(
     () => buildInvestmentTimeline(funds, snapshots, snapshotItems, annualSummaries),
@@ -124,6 +128,11 @@ export function InvestmentsView({
 
   const latest = invData.latest;
   const ann = invData.annualized;
+  const activeFundsCount = useMemo(() => funds.filter((f) => f.active !== false).length, [funds]);
+
+  const togglePosExpand = (fundId) => {
+    setExpandedPosIds((prev) => ({ ...prev, [fundId]: !prev[fundId] }));
+  };
 
   const handleCreateFund = async (e) => {
     e.preventDefault();
@@ -150,19 +159,19 @@ export function InvestmentsView({
   return h(
     'div',
     null,
-    // Clean BBVA Header & Action Buttons
+    // Page Header & Concise Action Bar
     h(
       'div',
       { className: 'page-header' },
       h(
         'div',
         null,
-        h('h1', { className: 'page-title' }, 'Cartera de Inversiones'),
+        h('h1', { className: 'page-title' }, 'Fondos de Inversión'),
         h(
           'p',
-          { className: 'page-subtitle' },
+          { className: 'page-subtitle num' },
           latest
-            ? `Última foto ${formatDateES(latest.date)} · ${invData.timeline.length} puntos · ● Precios ISIN automáticos${
+            ? `Cierre ${formatDateES(latest.date)} · ${invData.timeline.length} sesiones · ISIN auto${
                 navFeedInfo.checkedAt ? ` (${navFeedInfo.checkedAt})` : ''
               }`
             : 'Importa tu Excel histórico o añade tus fondos para empezar.'
@@ -176,13 +185,13 @@ export function InvestmentsView({
               'button',
               {
                 type: 'button',
-                className: `btn ${activeTool === 'contribution' ? '' : 'btn-primary'}`,
+                className: `btn btn-sm ${activeTool === 'contribution' ? '' : 'btn-primary'}`,
                 onClick: () => {
                   setSubTab('overview');
                   setActiveTool(activeTool === 'contribution' ? null : 'contribution');
                 },
               },
-              activeTool === 'contribution' ? '▲ Cerrar aportación' : '➕ Registrar aportación'
+              activeTool === 'contribution' ? '▴ Cerrar aportación' : '+ Aportación'
             )
           : null,
         funds.length > 0 && latest
@@ -190,12 +199,12 @@ export function InvestmentsView({
               'button',
               {
                 type: 'button',
-                className: 'btn',
+                className: 'btn btn-sm',
                 disabled: syncingNavs,
                 onClick: handleRefreshIsinNavsNow,
                 title: 'Consultar últimos valores liquidativos oficiales por ISIN',
               },
-              syncingNavs ? '⏳ ISIN...' : '🔄 Precios ISIN'
+              syncingNavs ? 'ISIN...' : '↻ Precios ISIN'
             )
           : null,
         funds.length > 0
@@ -203,7 +212,7 @@ export function InvestmentsView({
               'button',
               {
                 type: 'button',
-                className: `btn ${activeTool === 'rebalance' ? 'btn-primary' : ''}`,
+                className: `btn btn-sm ${activeTool === 'rebalance' ? 'btn-primary' : ''}`,
                 onClick: () => {
                   setSubTab('overview');
                   setActiveTool(activeTool === 'rebalance' ? null : 'rebalance');
@@ -217,27 +226,27 @@ export function InvestmentsView({
               'button',
               {
                 type: 'button',
-                className: `btn ${activeTool === 'update' ? 'btn-primary' : ''}`,
+                className: `btn btn-sm ${activeTool === 'update' ? 'btn-primary' : ''}`,
                 onClick: () => {
                   setSubTab('overview');
                   setActiveTool(activeTool === 'update' ? null : 'update');
                 },
               },
-              activeTool === 'update' ? '▲ Cerrar tabla' : '✎ Valores'
+              activeTool === 'update' ? '▴ Cerrar tabla' : '✎ Valores'
             )
           : null,
         h(
           'button',
-          { type: 'button', className: 'btn', onClick: () => setShowExcelModal(true) },
-          '📥 Excel'
+          { type: 'button', className: 'btn btn-sm', onClick: () => setShowExcelModal(true) },
+          'Excel'
         )
       )
     ),
 
-    // Sub-navigation Tabs
+    // Sub-navigation Tabs & Time Range Selector
     h(
       'div',
-      { style: { marginBottom: '16px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', alignItems: 'center' } },
+      { style: { marginBottom: '18px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', alignItems: 'center' } },
       h(
         'div',
         { className: 'segmented' },
@@ -245,7 +254,7 @@ export function InvestmentsView({
         h(
           'button',
           { type: 'button', className: subTab === 'history' ? 'active' : '', onClick: () => setSubTab('history') },
-          `📅 Registro Diario (${invData.timeline.length})`
+          `Diario (${invData.timeline.length})`
         ),
         h(
           'button',
@@ -275,7 +284,7 @@ export function InvestmentsView({
       ? h(
           'div',
           { className: 'card', style: { textAlign: 'center', padding: '40px 24px' } },
-          h('h2', { style: { margin: '0 0 8px', fontSize: '18px' } }, 'Sin fondos configurados'),
+          h('h2', { style: { margin: '0 0 8px', fontSize: '17px' } }, 'Sin fondos configurados'),
           h(
             'p',
             { style: { color: 'var(--text-secondary)', maxWidth: '520px', margin: '0 auto 18px' } },
@@ -284,101 +293,91 @@ export function InvestmentsView({
           h(
             'div',
             { style: { display: 'inline-flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' } },
-            h('button', { type: 'button', className: 'btn btn-primary', onClick: () => setShowExcelModal(true) }, '📥 Importar Excel'),
+            h('button', { type: 'button', className: 'btn btn-primary', onClick: () => setShowExcelModal(true) }, 'Importar Excel'),
             h('button', { type: 'button', className: 'btn', onClick: () => setSubTab('funds') }, '+ Añadir fondos')
           )
         )
       : null,
 
-    // TAB 1: OVERVIEW, TOOLS & CURVES
+    // TAB 1: OVERVIEW, TOOLS & CURVES (Flujo 3)
     subTab === 'overview' && funds.length > 0
       ? h(
           'div',
           null,
-          // Clean 4-Card KPI Strip (Symmetric 2x2 on iPhone)
+          // Sober 3-Metric Top Row: Valor total, Capital aportado, Rentabilidad (€ / %)
           latest
             ? h(
                 'div',
-                { className: 'kpi-grid' },
+                { className: 'portfolio-strip' },
                 h(
                   'div',
-                  { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Valor de Cartera'),
-                  h('div', { className: 'kpi-value num' }, formatEUR(latest.total)),
+                  { className: 'strip-card' },
+                  h('div', { className: 'strip-label' }, 'Valor total'),
+                  h('div', { className: 'strip-value num' }, formatEUR(latest.total)),
                   h(
                     'div',
-                    { className: 'kpi-meta num' },
-                    `Aportado ${formatEUR(latest.aportado)}`,
-                    latest.drawdownPct < -0.05
-                      ? h('span', { className: 'badge badge-danger' }, `${formatSignedPct(latest.drawdownPct)} s/ máx`)
-                      : h('span', { className: 'badge badge-good' }, 'En máximos')
-                  )
-                ),
-                h(
-                  'div',
-                  { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Ganancia Total'),
-                  h(
-                    'div',
-                    { className: `kpi-value num ${latest.rentabilidadPct >= 0 ? 'text-good' : 'text-danger'}` },
-                    formatSignedPct(latest.rentabilidadPct)
-                  ),
-                  h(
-                    'div',
-                    { className: 'kpi-meta num' },
-                    h(
-                      'span',
-                      { className: `badge ${latest.ganancia >= 0 ? 'badge-good' : 'badge-danger'}` },
-                      formatSignedEUR(latest.ganancia)
-                    )
-                  )
-                ),
-                h(
-                  'div',
-                  { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Rentabilidad TAE'),
-                  h(
-                    'div',
-                    {
-                      className: `kpi-value num ${(ann.xirrPct ?? 0) >= 0 ? 'text-good' : 'text-danger'}`,
-                    },
-                    ann.xirrPct !== null ? `${formatSignedPct(ann.xirrPct)}` : '—'
-                  ),
-                  h(
-                    'div',
-                    { className: 'kpi-meta num' },
-                    ann.hasMultiYearHistory ? `Anualizada desde ${ann.inceptionYear}` : 'TIR anualizada',
-                    ann.twrAnnualizedPct !== null
-                      ? h('span', { className: 'badge badge-neutral' }, `TWR ${formatSignedPct(ann.twrAnnualizedPct)}`)
+                    { className: 'strip-sub num' },
+                    h('span', null, `Cierre ${formatDateES(latest.date)}`),
+                    latest.hasPrev
+                      ? h(
+                          'span',
+                          {
+                            className:
+                              Math.abs(latest.efectoMercadoEUR) < 0.005
+                                ? 'text-muted'
+                                : latest.efectoMercadoEUR > 0
+                                ? 'text-good'
+                                : 'text-danger',
+                            style: { fontWeight: '600' },
+                          },
+                          `· ${formatSignedEUR(latest.efectoMercadoEUR)} (${formatSignedPct(latest.efectoMercadoPct)})`
+                        )
                       : null
                   )
                 ),
                 h(
                   'div',
-                  { className: 'kpi-card' },
-                  h('div', { className: 'kpi-label' }, 'Última Variación'),
+                  { className: 'strip-card' },
+                  h('div', { className: 'strip-label' }, 'Capital aportado'),
+                  h('div', { className: 'strip-value num' }, formatEUR(latest.aportado)),
+                  h(
+                    'div',
+                    { className: 'strip-sub num' },
+                    `${activeFundsCount} fondos · Precios ISIN auto`
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'strip-card' },
+                  h('div', { className: 'strip-label' }, 'Rentabilidad'),
                   h(
                     'div',
                     {
-                      className: `kpi-value num ${latest.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger'}`,
+                      className: `strip-value num ${latest.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
+                      style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '6px' },
                     },
-                    latest.hasPrev ? formatSignedEUR(latest.efectoMercadoEUR) : '0,00 €'
+                    h('span', null, formatSignedEUR(latest.ganancia)),
+                    h(
+                      'span',
+                      { style: { fontSize: '14px', fontWeight: '600' } },
+                      `(${formatSignedPct(latest.rentabilidadPct)})`
+                    )
                   ),
-                  latest.hasPrev
-                    ? h(
-                        'div',
-                        { className: 'kpi-meta num' },
-                        `Mercado ${formatSignedPct(latest.efectoMercadoPct)}`,
-                        Math.abs(latest.nuevaAportacionEUR) > 0.005
-                          ? h('span', { className: 'badge badge-accent' }, `Ap. ${formatSignedEUR(latest.nuevaAportacionEUR)}`)
-                          : null
-                      )
-                    : h('div', { className: 'kpi-meta' }, 'Foto inicial')
+                  h(
+                    'div',
+                    { className: 'strip-sub num' },
+                    h('span', { style: { whiteSpace: 'nowrap' } }, `TAE ${ann.xirrPct !== null ? formatSignedPct(ann.xirrPct) : '—'}`),
+                    ann.twrAnnualizedPct !== null
+                      ? h('span', { style: { whiteSpace: 'nowrap' } }, `· TWR ${formatSignedPct(ann.twrAnnualizedPct)}`)
+                      : ann.twrPeriodPct !== undefined
+                      ? h('span', { style: { whiteSpace: 'nowrap' } }, `· TWR ${formatSignedPct(ann.twrPeriodPct)}`)
+                      : null
+                  )
                 )
               )
             : null,
 
-          // Tool 0: 1-Step Contribution Registration (Only Fund + Date + Amount needed!)
+          // Tool 0: 1-Step Contribution Registration (Only Fund + Date + Amount needed)
           activeTool === 'contribution' && latest
             ? h(QuickContributionPanel, {
                 funds,
@@ -407,7 +406,7 @@ export function InvestmentsView({
               })
             : null,
 
-          // Tool 2: 4.1 Buy-Only DCA Rebalance Calculator
+          // Tool 2: Buy-Only DCA Rebalance Calculator
           activeTool === 'rebalance' && latest
             ? h(RebalanceCalculatorPanel, {
                 funds,
@@ -419,11 +418,216 @@ export function InvestmentsView({
               })
             : null,
 
+          // Posiciones Actuales (Prioritized 1st-reading: Fondo, % Cartera, Valor, Rentabilidad + Expandable Advanced Drawer)
+          latest
+            ? h(
+                'div',
+                { className: 'card', style: { marginBottom: '20px' } },
+                h(
+                  'div',
+                  { className: 'card-header' },
+                  h(
+                    'div',
+                    null,
+                    h('h3', { className: 'card-title' }, 'Posiciones Actuales'),
+                    h('p', { className: 'card-subtitle' }, 'Toca un fondo para desplegar coste medio, TAE/XIRR, TWR y detalle.')
+                  ),
+                  h('span', { className: 'num text-muted', style: { fontSize: '12px' } }, formatDateES(latest.date))
+                ),
+                h(
+                  'div',
+                  { className: 'pos-list' },
+                  h(
+                    'div',
+                    { className: 'pos-head-row' },
+                    h('span', null, 'Fondo'),
+                    h('span', { className: 'text-right' }, '% Cartera'),
+                    h('span', { className: 'text-right' }, 'Valor'),
+                    h('span', { className: 'text-right' }, 'Rentabilidad')
+                  ),
+                  latest.items.map((it) => {
+                    const isOpen = Boolean(expandedPosIds[it.fundId]);
+                    const fm = ann.byFund ? ann.byFund.get(it.fundId) : null;
+                    const twrText =
+                      it.annualizedTwrPct !== null && it.annualizedTwrPct !== undefined
+                        ? `${formatSignedPct(it.annualizedTwrPct)} anual.`
+                        : fm && fm.twrPeriodPct !== undefined
+                        ? `${formatSignedPct(fm.twrPeriodPct)} acum.`
+                        : '—';
+
+                    return h(
+                      'div',
+                      { key: it.fundId, className: 'pos-item' },
+                      h(
+                        'div',
+                        {
+                          className: 'pos-main-row',
+                          role: 'button',
+                          tabIndex: 0,
+                          'aria-expanded': isOpen ? 'true' : 'false',
+                          onClick: () => togglePosExpand(it.fundId),
+                          onKeyDown: (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              togglePosExpand(it.fundId);
+                            }
+                          },
+                        },
+                        h(
+                          'div',
+                          { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                          h('span', { className: 'legend-dot', style: { background: it.fund.color, flexShrink: 0 } }),
+                          h(
+                            'span',
+                            {
+                              style: {
+                                fontWeight: '600',
+                                lineHeight: '1.25',
+                                display: '-webkit-box',
+                                WebkitLineClamp: '2',
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                              },
+                            },
+                            it.fund.name
+                          ),
+                          h(
+                            'span',
+                            { className: `block-chevron ${isOpen ? 'open' : ''}`, style: { flexShrink: 0 } },
+                            '▾'
+                          )
+                        ),
+                        h(
+                          'div',
+                          { className: 'text-right num', style: { color: 'var(--text-secondary)' } },
+                          formatPct(it.pesoPct)
+                        ),
+                        h(
+                          'div',
+                          { className: 'text-right num', style: { fontWeight: '700' } },
+                          formatEUR(it.total)
+                        ),
+                        h(
+                          'div',
+                          {
+                            className: `text-right num ${it.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
+                            style: { fontWeight: '600', lineHeight: '1.25' },
+                          },
+                          h('div', null, formatSignedEUR(it.ganancia)),
+                          h('div', { style: { fontSize: '11px', opacity: 0.9 } }, formatSignedPct(it.rentabilidadPct))
+                        )
+                      ),
+                      isOpen
+                        ? h(
+                            'div',
+                            { className: 'pos-detail-drawer' },
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Capital aportado'),
+                              h('span', { className: 'pos-detail-val' }, formatEUR(it.aportado))
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Participaciones'),
+                              h('span', { className: 'pos-detail-val' }, formatShares(it.participaciones))
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Valor liquidativo'),
+                              h('span', { className: 'pos-detail-val' }, formatNAV(it.valor))
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Coste medio'),
+                              h(
+                                'span',
+                                { className: 'pos-detail-val' },
+                                formatNAV(it.precioMedioCompra),
+                                ' ',
+                                h(
+                                  'span',
+                                  {
+                                    className: it.vsPrecioMedioPct >= 0 ? 'text-good' : 'text-danger',
+                                    style: { fontSize: '11px' },
+                                  },
+                                  `(${formatSignedPct(it.vsPrecioMedioPct)})`
+                                )
+                              )
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'TAE (XIRR)'),
+                              h(
+                                'span',
+                                {
+                                  className: `pos-detail-val ${
+                                    it.annualizedXirrPct === null
+                                      ? ''
+                                      : it.annualizedXirrPct >= 0
+                                      ? 'text-good'
+                                      : 'text-danger'
+                                  }`,
+                                },
+                                it.annualizedXirrPct !== null ? formatSignedPct(it.annualizedXirrPct) : '—'
+                              )
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'TWR'),
+                              h('span', { className: 'pos-detail-val' }, twrText)
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Desde máximo'),
+                              h(
+                                'span',
+                                {
+                                  className: `pos-detail-val ${it.drawdownPct < -0.05 ? 'text-danger' : 'text-good'}`,
+                                },
+                                it.drawdownPct < -0.05
+                                  ? `${formatSignedPct(it.drawdownPct)} (máx. ${formatNAV(it.maxValor)})`
+                                  : `En máx. (${formatNAV(it.maxValor)})`
+                              )
+                            ),
+                            h(
+                              'div',
+                              { className: 'pos-detail-item' },
+                              h('span', { className: 'pos-detail-label' }, 'Últ. sesión · ISIN'),
+                              h(
+                                'span',
+                                { className: 'pos-detail-val' },
+                                it.hasPrev
+                                  ? h(
+                                      'span',
+                                      { className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger' },
+                                      `${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
+                                    )
+                                  : '—',
+                                it.fund.isin
+                                  ? h('span', { className: 'text-muted', style: { fontWeight: '400' } }, ` · ${it.fund.isin}`)
+                                  : null
+                              )
+                            )
+                          )
+                        : null
+                    );
+                  })
+                )
+              )
+            : null,
+
           // Charts Grid: Total vs Aportado + Current Donut Distribution
           latest
             ? h(
                 'div',
-                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', marginBottom: '16px' } },
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '18px', marginBottom: '20px' } },
                 h(
                   'div',
                   { className: 'card' },
@@ -475,164 +679,53 @@ export function InvestmentsView({
               )
             : null,
 
-          // Individual Fund Evolution Chart (Subidas, Bajadas, Entradas ◆, Precio Medio & Drawdown)
+          // Individual Fund Evolution Chart with toggleable "Etiquetas" switch (OFF by default)
           latest
             ? h(
                 'div',
-                { className: 'card', style: { marginBottom: '16px' } },
+                { className: 'card', style: { marginBottom: '20px' } },
                 h(
                   'div',
                   { className: 'card-header' },
                   h('h3', { className: 'card-title' }, 'Curvas por Fondo y Puntos de Entrada'),
                   h(
-                    'select',
-                    {
-                      className: 'select',
-                      style: { width: '100%', maxWidth: '300px', padding: '6px 10px' },
-                      value: selectedFundChart,
-                      onChange: (e) => setSelectedFundChart(e.target.value),
-                    },
-                    h('option', { value: 'ALL' }, 'Comparar todos (% Ganancia)'),
-                    funds.map((f) => h('option', { key: f.id, value: f.id }, `Detalle: ${f.name}`))
+                    'div',
+                    { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        role: 'switch',
+                        'aria-checked': showFundEntryLabels ? 'true' : 'false',
+                        className: `chip-btn ${showFundEntryLabels ? 'active' : ''}`,
+                        onClick: () => setShowFundEntryLabels(!showFundEntryLabels),
+                        title: 'Mostrar u ocultar etiquetas de importe sobre los puntos de entrada',
+                      },
+                      showFundEntryLabels ? '✓ Etiquetas' : 'Etiquetas'
+                    ),
+                    h(
+                      'select',
+                      {
+                        className: 'select',
+                        style: { width: 'auto', maxWidth: '250px', padding: '5px 10px' },
+                        value: selectedFundChart,
+                        onChange: (e) => setSelectedFundChart(e.target.value),
+                      },
+                      h('option', { value: 'ALL' }, 'Comparar todos (% Ganancia)'),
+                      funds.map((f) => h('option', { key: f.id, value: f.id }, `Detalle: ${f.name}`))
+                    )
                   )
                 ),
                 h(FundEvolutionChart, {
                   funds,
                   timeline: filteredTimeline,
                   selectedFundId: selectedFundChart,
+                  showEntryLabels: showFundEntryLabels,
                 })
               )
             : null,
 
-          // 4.2 Positions Table with Precio Medio & Drawdown from Peak
-          latest
-            ? h(
-                'div',
-                { className: 'card', style: { marginBottom: '16px' } },
-                h(
-                  'div',
-                  { className: 'card-header' },
-                  h('h3', { className: 'card-title' }, `Posiciones Actuales · ${formatDateES(latest.date)}`)
-                ),
-                h(
-                  'div',
-                  { className: 'table-wrap' },
-                  h(
-                    'table',
-                    { className: 'data-table mobile-cards' },
-                    h(
-                      'thead',
-                      null,
-                      h(
-                        'tr',
-                        null,
-                        h('th', null, 'Fondo'),
-                        h('th', { className: 'text-right' }, 'Valor Liq.'),
-                        h('th', { className: 'text-right' }, 'Precio Medio'),
-                        h('th', { className: 'text-right' }, 'Desde Máx.'),
-                        h('th', { className: 'text-right' }, 'Aportado'),
-                        h('th', { className: 'text-right' }, 'Valor Total'),
-                        h('th', { className: 'text-right' }, 'Ganancia'),
-                        h('th', { className: 'text-right' }, 'TAE'),
-                        h('th', { className: 'text-right' }, 'Últ. Mercado')
-                      )
-                    ),
-                    h(
-                      'tbody',
-                      null,
-                      latest.items.map((it) =>
-                        h(
-                          'tr',
-                          { key: it.fundId },
-                          h(
-                            'td',
-                            { className: 'mobile-full-cell' },
-                            h(
-                              'div',
-                              { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '700' } },
-                              h('span', { className: 'legend-dot', style: { background: it.fund.color, flexShrink: 0 } }),
-                              it.fund.name
-                            ),
-                            h(
-                              'div',
-                              { className: 'num', style: { fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '17px' } },
-                              `${it.fund.isin ? `${it.fund.isin} · ` : ''}${formatShares(it.participaciones)} part.`
-                            )
-                          ),
-                          h('td', { 'data-label': 'Valor Liq.', className: 'text-right num' }, formatNAV(it.valor)),
-                          h(
-                            'td',
-                            { 'data-label': 'Precio Medio', className: 'text-right num' },
-                            h('div', { style: { fontWeight: '600' } }, formatNAV(it.precioMedioCompra)),
-                            h(
-                              'div',
-                              {
-                                style: { fontSize: '11px' },
-                                className: it.vsPrecioMedioPct >= 0 ? 'text-good' : 'text-danger',
-                              },
-                              formatSignedPct(it.vsPrecioMedioPct)
-                            )
-                          ),
-                          h(
-                            'td',
-                            { 'data-label': 'Desde Máximo', className: 'text-right num' },
-                            it.drawdownPct < -0.05
-                              ? h('span', { className: 'badge badge-danger' }, formatSignedPct(it.drawdownPct))
-                              : h('span', { className: 'badge badge-good' }, 'En máx.')
-                          ),
-                          h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(it.aportado)),
-                          h(
-                            'td',
-                            { 'data-label': 'Valor Total', className: 'text-right num' },
-                            h('div', { style: { fontWeight: '700' } }, formatEUR(it.total)),
-                            h('div', { style: { fontSize: '11px', color: 'var(--text-muted)' } }, formatPct(it.pesoPct))
-                          ),
-                          h(
-                            'td',
-                            {
-                              'data-label': 'Ganancia Total',
-                              className: `text-right num ${it.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
-                              style: { fontWeight: '700' },
-                            },
-                            h('div', null, formatSignedPct(it.rentabilidadPct)),
-                            h('div', { style: { fontSize: '11.5px' } }, formatSignedEUR(it.ganancia))
-                          ),
-                          h(
-                            'td',
-                            {
-                              'data-label': 'TAE Anual',
-                              className: `text-right num ${(it.annualizedXirrPct ?? 0) >= 0 ? 'text-good' : 'text-danger'}`,
-                              style: { fontWeight: '700' },
-                            },
-                            it.annualizedXirrPct !== null ? formatSignedPct(it.annualizedXirrPct) : '—'
-                          ),
-                          h(
-                            'td',
-                            { 'data-label': 'Últ. Mercado', className: 'text-right num' },
-                            it.hasPrev
-                              ? h(
-                                  'div',
-                                  null,
-                                  h(
-                                    'span',
-                                    { className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
-                                    `${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
-                                  ),
-                                  Math.abs(it.nuevaAportacionEUR) > 0.005
-                                    ? h('div', { style: { fontSize: '11px', color: 'var(--invest-color)' } }, `Ap. ${formatSignedEUR(it.nuevaAportacionEUR)}`)
-                                    : null
-                                )
-                              : '—'
-                          )
-                        )
-                      )
-                    )
-                  )
-                )
-              )
-            : null,
-
-          // Inline Daily P&L & Rise/Fall Register right on Overview (latest 8 sessions + 1-click full log)
+          // Inline Daily P&L & Rise/Fall Register (latest 8 sessions + 1-click full log)
           latest
             ? h(DailyGainLossRegisterPanel, {
                 timeline: filteredTimeline,
@@ -769,7 +862,7 @@ export function InvestmentsView({
                         'button',
                         {
                           type: 'button',
-                          className: `btn btn-sm ${f.active !== false ? 'btn-good' : ''}`,
+                          className: 'btn btn-sm',
                           onClick: () => saveFund({ ...f, active: f.active === false }),
                         },
                         f.active !== false ? 'Activo' : 'Archivado'
@@ -804,8 +897,7 @@ export function InvestmentsView({
 }
 
 /**
- * BBVA-Style Daily Gain/Loss & Rise/Fall Log ("Registro Diario de Subidas, Bajadas y Dinero Ganado/Perdido")
- * Shows day-by-day market P&L in € and %, per-fund daily breakdown, automatic 21:00 capture stamp, and daily P&L chart.
+ * Daily Gain/Loss & Rise/Fall Log — De-badged & Discreet Icon Actions
  */
 function DailyGainLossRegisterPanel({
   timeline,
@@ -849,7 +941,7 @@ function DailyGainLossRegisterPanel({
       if (!Number.isNaN(d.getTime())) {
         const dd = String(d.getDate()).padStart(2, '0');
         const mm = String(d.getMonth() + 1).padStart(2, '0');
-        return `Capturado ${dd}/${mm}`;
+        return `Auto ${dd}/${mm}`;
       }
     }
     return 'Auto 21h';
@@ -858,7 +950,6 @@ function DailyGainLossRegisterPanel({
   return h(
     'div',
     null,
-    // Summary KPIs when viewing full Daily Register tab
     !maxRows && sessionsWithDelta.length > 0
       ? h(
           'div',
@@ -872,7 +963,7 @@ function DailyGainLossRegisterPanel({
               { className: `kpi-value num ${stats.netMarketEUR >= 0 ? 'text-good' : 'text-danger'}` },
               formatSignedEUR(stats.netMarketEUR)
             ),
-            h('div', { className: 'kpi-meta' }, `En ${sessionsWithDelta.length} cierres registrados`)
+            h('div', { className: 'kpi-meta num' }, `En ${sessionsWithDelta.length} cierres registrados`)
           ),
           h(
             'div',
@@ -888,7 +979,7 @@ function DailyGainLossRegisterPanel({
             h(
               'div',
               { className: 'kpi-meta num' },
-              `${formatPct((stats.upDays / Math.max(1, sessionsWithDelta.length)) * 100)} cierres en positivo`
+              `${formatPct((stats.upDays / Math.max(1, sessionsWithDelta.length)) * 100)} en positivo`
             )
           ),
           h(
@@ -943,13 +1034,13 @@ function DailyGainLossRegisterPanel({
             'h3',
             { className: 'card-title' },
             maxRows
-              ? '📅 Registro Diario: Subidas, Bajadas y Ganancia/Pérdida por Día'
-              : `📅 Registro Diario Completo (${reversedAll.length} cierres)`
+              ? 'Registro Diario de Ganancias y Pérdidas'
+              : `Registro Diario Completo (${reversedAll.length} cierres)`
           ),
           h(
             'p',
             { className: 'card-subtitle' },
-            'Cada noche (L–V ~21:05) se añade el cierre oficial (D+1 de las gestoras), separando el dinero ganado/perdido por mercado de tus aportaciones.'
+            'Variación diaria de mercado (L–V ~21:05), separada de tus nuevas aportaciones.'
           )
         ),
         onOpenFullLog && reversedAll.length > maxRows
@@ -961,11 +1052,10 @@ function DailyGainLossRegisterPanel({
           : null
       ),
 
-      // Visual Daily Gain / Loss Bar Chart
       sessionsWithDelta.length > 0
         ? h(
             'div',
-            { style: { marginBottom: '16px' } },
+            { style: { marginBottom: '18px' } },
             h(DailyMarketGainChart, { timeline })
           )
         : null,
@@ -984,13 +1074,13 @@ function DailyGainLossRegisterPanel({
                 h(
                   'tr',
                   null,
-                  h('th', null, 'Fecha Valor'),
-                  h('th', { className: 'text-right' }, 'Ganado / Perdido Día'),
-                  h('th', { className: 'text-right' }, 'Subida / Bajada %'),
-                  h('th', null, 'Detalle Diario por Fondo'),
-                  h('th', { className: 'text-right' }, 'Saldo Cartera'),
-                  h('th', { className: 'text-right' }, 'Ganancia Acum.'),
-                  h('th', { className: 'text-right' }, 'Acciones')
+                  h('th', null, 'Fecha'),
+                  h('th', { className: 'text-right' }, 'Sesión (€)'),
+                  h('th', { className: 'text-right' }, 'Sesión (%)'),
+                  h('th', null, 'Por Fondo'),
+                  h('th', { className: 'text-right' }, 'Valor'),
+                  h('th', { className: 'text-right' }, 'Acumulado'),
+                  h('th', { className: 'text-right' }, '')
                 )
               ),
               h(
@@ -1000,6 +1090,11 @@ function DailyGainLossRegisterPanel({
                   const isOpen = expandedSnapId === snap.id;
                   const isUp = snap.efectoMercadoEUR >= 0;
                   const captureLabel = formatCaptureHint(snap);
+                  const subNotes = [];
+                  if (captureLabel) subNotes.push(captureLabel);
+                  if (snap.hasPrev && Math.abs(snap.nuevaAportacionEUR) > 0.005) {
+                    subNotes.push(`Ap. ${formatSignedEUR(snap.nuevaAportacionEUR)}`);
+                  }
 
                   return [
                     h(
@@ -1009,79 +1104,71 @@ function DailyGainLossRegisterPanel({
                         style: { cursor: 'pointer' },
                         onClick: () => setExpandedSnapId(isOpen ? null : snap.id),
                       },
-                      // 1. Date + Auto/Contribution Badges
                       h(
                         'td',
-                        { 'data-label': 'Fecha Valor', className: 'num', style: { whiteSpace: 'nowrap' } },
+                        { 'data-label': 'Fecha', className: 'num', style: { whiteSpace: 'nowrap' } },
                         h(
                           'div',
-                          { style: { fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-                          `${isOpen ? '▼' : '▶'} ${formatDateES(snap.date)}`
+                          { style: { fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                          h('span', { className: `block-chevron ${isOpen ? 'open' : ''}` }, '▾'),
+                          formatDateES(snap.date)
                         ),
-                        h(
-                          'div',
-                          { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px' } },
-                          snap.source === 'auto-isin'
-                            ? h('span', { className: 'badge badge-accent', style: { fontSize: '10px' } }, `🤖 ${captureLabel || 'Auto ISIN'}`)
-                            : null,
-                          snap.hasPrev && Math.abs(snap.nuevaAportacionEUR) > 0.005
-                            ? h('span', { className: 'badge badge-neutral', style: { fontSize: '10px' } }, `◆ Compra ${formatSignedEUR(snap.nuevaAportacionEUR)}`)
-                            : null
-                        )
+                        subNotes.length > 0
+                          ? h(
+                              'div',
+                              { style: { fontSize: '11px', color: 'var(--text-muted)', marginLeft: '16px' } },
+                              subNotes.join(' · ')
+                            )
+                          : null
                       ),
-
-                      // 2. Money Gained / Lost That Day (€)
                       h(
                         'td',
                         {
-                          'data-label': 'Ganado / Perdido Día',
-                          className: `text-right num ${!snap.hasPrev ? 'text-muted' : isUp ? 'text-good' : 'text-danger'}`,
-                          style: { fontWeight: '800', fontSize: '14px', whiteSpace: 'nowrap' },
+                          'data-label': 'Sesión (€)',
+                          className: `text-right num ${
+                            !snap.hasPrev || Math.abs(snap.efectoMercadoEUR) < 0.005
+                              ? 'text-muted'
+                              : isUp
+                              ? 'text-good'
+                              : 'text-danger'
+                          }`,
+                          style: { fontWeight: '700', whiteSpace: 'nowrap' },
                         },
                         snap.hasPrev ? formatSignedEUR(snap.efectoMercadoEUR) : 'Inicio'
                       ),
-
-                      // 3. Daily Market Rise / Fall (%)
                       h(
                         'td',
-                        { 'data-label': 'Subida / Bajada %', className: 'text-right num', style: { whiteSpace: 'nowrap' } },
-                        snap.hasPrev
-                          ? h(
-                              'span',
-                              { className: `badge ${isUp ? 'badge-good' : 'badge-danger'}` },
-                              `${isUp ? '▲ ' : '▼ '}${formatSignedPct(snap.efectoMercadoPct)}`
-                            )
-                          : h('span', { className: 'text-muted' }, '—')
+                        {
+                          'data-label': 'Sesión (%)',
+                          className: `text-right num ${
+                            !snap.hasPrev || Math.abs(snap.efectoMercadoPct) < 0.005
+                              ? 'text-muted'
+                              : isUp
+                              ? 'text-good'
+                              : 'text-danger'
+                          }`,
+                          style: { fontWeight: '600', whiteSpace: 'nowrap' },
+                        },
+                        snap.hasPrev ? formatSignedPct(snap.efectoMercadoPct) : '—'
                       ),
-
-                      // 4. Per-Fund Daily Breakdown Pills
                       h(
                         'td',
-                        { 'data-label': 'Por Fondos', className: 'num' },
+                        { 'data-label': 'Por Fondo', className: 'num' },
                         snap.hasPrev
                           ? h(
                               'div',
-                              { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', justifyContent: 'flex-start' } },
+                              { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '12px' } },
                               snap.items.map((it) =>
                                 h(
                                   'span',
                                   {
                                     key: it.fundId,
-                                    style: {
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '4px',
-                                      fontSize: '11.5px',
-                                      padding: '2px 7px',
-                                      borderRadius: '6px',
-                                      background: 'var(--bg-elevated)',
-                                      border: '1px solid var(--border-color)',
-                                    },
+                                    style: { display: 'inline-flex', alignItems: 'center', gap: '5px' },
                                   },
-                                  h('span', { className: 'legend-dot', style: { background: it.fund.color, width: '7px', height: '7px' } }),
-                                  h('span', { style: { color: 'var(--text-secondary)' } }, it.fund.name.split(' ')[0]),
+                                  h('span', { className: 'legend-dot', style: { background: it.fund.color, width: '6px', height: '6px' } }),
+                                  h('span', { style: { color: 'var(--text-muted)' } }, it.fund.name.split(' ')[0]),
                                   h(
-                                    'strong',
+                                    'span',
                                     {
                                       className:
                                         Math.abs(it.efectoMercadoEUR) < 0.005
@@ -1089,59 +1176,61 @@ function DailyGainLossRegisterPanel({
                                           : it.efectoMercadoEUR > 0
                                           ? 'text-good'
                                           : 'text-danger',
+                                      style: { fontWeight: '600' },
                                     },
                                     formatSignedEUR(it.efectoMercadoEUR)
                                   )
                                 )
                               )
                             )
-                          : h('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'Punto base inicial')
+                          : h('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'Punto inicial')
                       ),
-
-                      // 5. Closing Portfolio Balance
                       h(
                         'td',
-                        { 'data-label': 'Saldo Cartera', className: 'text-right num', style: { fontWeight: '700', whiteSpace: 'nowrap' } },
+                        { 'data-label': 'Valor', className: 'text-right num', style: { fontWeight: '600', whiteSpace: 'nowrap' } },
                         formatEUR(snap.total)
                       ),
-
-                      // 6. Cumulative Total Gain up to that day
                       h(
                         'td',
                         {
-                          'data-label': 'Ganancia Acum.',
+                          'data-label': 'Acumulado',
                           className: `text-right num ${snap.ganancia >= 0 ? 'text-good' : 'text-danger'}`,
                           style: { fontWeight: '600', whiteSpace: 'nowrap' },
                         },
                         `${formatSignedEUR(snap.ganancia)} (${formatSignedPct(snap.rentabilidadPct)})`
                       ),
-
-                      // 7. Actions
                       h(
                         'td',
                         { 'data-label': 'Acciones', className: 'text-right', style: { whiteSpace: 'nowrap' }, onClick: (e) => e.stopPropagation() },
                         h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'btn btn-ghost btn-sm',
-                            onClick: () => onEditSnapshot(snap),
-                          },
-                          'Editar'
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'btn btn-ghost btn-sm text-danger',
-                            onClick: () => onDeleteSnapshot(snap),
-                          },
-                          '✕'
+                          'div',
+                          { className: 'icon-actions' },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'icon-btn',
+                              title: 'Editar registro',
+                              'aria-label': 'Editar registro',
+                              onClick: () => onEditSnapshot(snap),
+                            },
+                            h(IconEdit, null)
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'icon-btn danger',
+                              title: 'Eliminar registro',
+                              'aria-label': 'Eliminar registro',
+                              onClick: () => onDeleteSnapshot(snap),
+                            },
+                            h(IconTrash, null)
+                          )
                         )
                       )
                     ),
 
-                    // Expanded Fund-by-Fund NAV & Euro Detail Card
                     isOpen
                       ? h(
                           'tr',
@@ -1151,7 +1240,7 @@ function DailyGainLossRegisterPanel({
                             { colSpan: '7', className: 'mobile-full-cell', style: { background: 'var(--bg-elevated)', padding: '12px 16px' } },
                             h(
                               'div',
-                              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px' } },
+                              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' } },
                               snap.items.map((it) =>
                                 h(
                                   'div',
@@ -1163,18 +1252,22 @@ function DailyGainLossRegisterPanel({
                                       borderRadius: '8px',
                                       background: 'var(--bg-surface)',
                                       border: '1px solid var(--border-color)',
-                                      borderLeft: `3px solid ${it.fund.color}`,
                                       fontSize: '12px',
                                     },
                                   },
-                                  h('div', { style: { fontWeight: '700', marginBottom: '4px' } }, it.fund.name),
+                                  h(
+                                    'div',
+                                    { style: { display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '600', marginBottom: '4px' } },
+                                    h('span', { className: 'legend-dot', style: { background: it.fund.color } }),
+                                    it.fund.name
+                                  ),
                                   h(
                                     'div',
                                     {
-                                      style: { fontWeight: '700', marginBottom: '3px' },
+                                      style: { fontWeight: '600', marginBottom: '3px' },
                                       className: it.efectoMercadoEUR >= 0 ? 'text-good' : 'text-danger',
                                     },
-                                    `En el día: ${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
+                                    `Sesión: ${formatSignedEUR(it.efectoMercadoEUR)} (${formatSignedPct(it.efectoMercadoPct ?? 0)})`
                                   ),
                                   h(
                                     'div',
@@ -1183,12 +1276,7 @@ function DailyGainLossRegisterPanel({
                                       ? `NAV: ${formatNAV(it.prevValor)} → ${formatNAV(it.valor)}`
                                       : `NAV: ${formatNAV(it.valor)}`
                                   ),
-                                  h('div', null, `Part.: ${formatShares(it.participaciones)} · Total: `, h('strong', null, formatEUR(it.total))),
-                                  h(
-                                    'div',
-                                    { className: it.ganancia >= 0 ? 'text-good' : 'text-danger' },
-                                    `Ganancia acum.: ${formatSignedEUR(it.ganancia)} (${formatSignedPct(it.rentabilidadPct)})`
-                                  )
+                                  h('div', { style: { color: 'var(--text-secondary)' } }, `Part.: ${formatShares(it.participaciones)} · Total: `, h('strong', { style: { color: 'var(--text-primary)' } }, formatEUR(it.total)))
                                 )
                               )
                             )
@@ -1205,9 +1293,7 @@ function DailyGainLossRegisterPanel({
 }
 
 /**
- * 1-Step Contribution Panel: User only specifies Fund + Date + Amount (€)!
- * Automatically resolves official ISIN NAV, computes new shares, marks ◆ on curve,
- * and forward-propagates across any newer auto-snapshots.
+ * 1-Step Contribution Panel: User only specifies Fund + Date + Amount (€)
  */
 function QuickContributionPanel({
   funds,
@@ -1298,7 +1384,7 @@ function QuickContributionPanel({
     'div',
     {
       className: 'card',
-      style: { marginBottom: '16px', borderLeft: '4px solid var(--good)' },
+      style: { marginBottom: '20px' },
     },
     h(
       'div',
@@ -1306,11 +1392,11 @@ function QuickContributionPanel({
       h(
         'div',
         null,
-        h('h3', { className: 'card-title' }, '➕ Registrar Nueva Aportación a un Fondo'),
+        h('h3', { className: 'card-title' }, 'Registrar Nueva Aportación'),
         h(
           'p',
           { className: 'card-subtitle' },
-          'Solo indica el fondo, la fecha y el importe en euros: las participaciones y la curva se calculan solas con el Valor Liquidativo por ISIN.'
+          'Indica fondo, fecha e importe: las participaciones se calculan con el Valor Liquidativo por ISIN.'
         )
       ),
       onClose
@@ -1363,7 +1449,7 @@ function QuickContributionPanel({
             type: 'text',
             inputMode: 'decimal',
             className: 'input num',
-            style: { fontWeight: '800' },
+            style: { fontWeight: '700' },
             placeholder: 'Ej: 150,00',
             value: amountStr,
             onChange: (e) => setAmountStr(e.target.value),
@@ -1372,7 +1458,6 @@ function QuickContributionPanel({
         )
       ),
 
-      // Live Automatic NAV & Shares Calculation Preview
       h(
         'div',
         {
@@ -1397,7 +1482,7 @@ function QuickContributionPanel({
           h('strong', null, effectiveNav > 0 ? formatNAV(effectiveNav) : '—'),
           amountNum > 0 && previewShares > 0
             ? [
-                ' → Participaciones a sumar: ',
+                ' → Participaciones: ',
                 h('strong', { className: 'text-good' }, `+${formatShares(previewShares)} part.`),
               ]
             : null
@@ -1409,7 +1494,7 @@ function QuickContributionPanel({
             className: 'btn btn-ghost btn-sm',
             onClick: () => setShowAdvanced(!showAdvanced),
           },
-          showAdvanced ? 'Ocultar ajuste exacto ▲' : '⚙ Ajustar NAV/part. de MyInvestor'
+          showAdvanced ? 'Ocultar ajuste ▴' : 'Ajustar NAV/part. exacto'
         )
       ),
 
@@ -1420,7 +1505,7 @@ function QuickContributionPanel({
             h(
               'div',
               { className: 'field' },
-              h('label', null, 'Valor liquidativo exacto de compra (opcional)'),
+              h('label', null, 'Valor liquidativo exacto (opcional)'),
               h('input', {
                 type: 'text',
                 inputMode: 'decimal',
@@ -1433,7 +1518,7 @@ function QuickContributionPanel({
             h(
               'div',
               { className: 'field' },
-              h('label', null, 'Participaciones exactas asignadas (opcional)'),
+              h('label', null, 'Participaciones asignadas (opcional)'),
               h('input', {
                 type: 'text',
                 inputMode: 'decimal',
@@ -1452,14 +1537,14 @@ function QuickContributionPanel({
         onClose
           ? h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancelar')
           : null,
-        h('button', { type: 'submit', className: 'btn btn-primary' }, '✓ Guardar Aportación y Marcar en Curva')
+        h('button', { type: 'submit', className: 'btn btn-primary' }, 'Guardar aportación')
       )
     )
   );
 }
 
 /**
- * 4.1 Buy-Only DCA Rebalance Calculator ("¿Dónde meto mi próxima aportación?")
+ * Buy-Only DCA Rebalance Calculator
  */
 function RebalanceCalculatorPanel({
   funds,
@@ -1516,7 +1601,7 @@ function RebalanceCalculatorPanel({
     'div',
     {
       className: 'card',
-      style: { marginBottom: '16px', borderLeft: '4px solid var(--aqua)' },
+      style: { marginBottom: '20px' },
     },
     h(
       'div',
@@ -1524,11 +1609,11 @@ function RebalanceCalculatorPanel({
       h(
         'div',
         null,
-        h('h3', { className: 'card-title' }, '⚖ Calculadora de Rebalanceo DCA (Sin Vender)'),
+        h('h3', { className: 'card-title' }, 'Calculadora de Rebalanceo DCA (Sin Vender)'),
         h(
           'p',
           { className: 'card-subtitle' },
-          'Reparte tu próxima aportación únicamente entre los fondos infraponderados para acercarte a tu % objetivo.'
+          'Reparte tu próxima aportación entre los fondos infraponderados para acercarte a tu % objetivo.'
         )
       ),
       h(
@@ -1537,9 +1622,10 @@ function RebalanceCalculatorPanel({
         h(
           'span',
           {
-            className: `badge num ${Math.abs(plan.weightSumPct - 100) <= 0.05 ? 'badge-good' : 'badge-warn'}`,
+            className: `num ${Math.abs(plan.weightSumPct - 100) <= 0.05 ? 'text-good' : 'text-warn'}`,
+            style: { fontSize: '12px', fontWeight: '600' },
           },
-          `Objetivos: ${formatPct(plan.weightSumPct)}`
+          `Suma: ${formatPct(plan.weightSumPct)}`
         ),
         h(
           'button',
@@ -1552,7 +1638,6 @@ function RebalanceCalculatorPanel({
       )
     ),
 
-    // Contribution Input + Quick Preset Chips
     h(
       'div',
       {
@@ -1572,12 +1657,12 @@ function RebalanceCalculatorPanel({
       h(
         'div',
         { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' } },
-        h('label', { style: { fontWeight: '700', fontSize: '13px' } }, 'Próxima aportación (€):'),
+        h('label', { style: { fontWeight: '600', fontSize: '13px' } }, 'Próxima aportación (€):'),
         h('input', {
           type: 'text',
           inputMode: 'decimal',
           className: 'input num',
-          style: { width: '120px', fontWeight: '800' },
+          style: { width: '120px', fontWeight: '700' },
           value: contribStr,
           onChange: (e) => setContribStr(e.target.value),
         }),
@@ -1602,7 +1687,7 @@ function RebalanceCalculatorPanel({
         ? h(
             'button',
             { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleTransferToUpdater },
-            'Pasar compra al actualizador ⚡'
+            'Pasar al actualizador'
           )
         : null
     ),
@@ -1639,7 +1724,7 @@ function RebalanceCalculatorPanel({
                 { 'data-label': 'Fondo' },
                 h(
                   'div',
-                  { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: '700' } },
+                  { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: '600' } },
                   h('span', { className: 'legend-dot', style: { background: r.fund.color, flexShrink: 0 } }),
                   r.fund.name
                 )
@@ -1666,7 +1751,7 @@ function RebalanceCalculatorPanel({
                 'td',
                 {
                   'data-label': 'Desviación',
-                  className: `text-right num ${Math.abs(r.gapPct) <= 1 ? 'text-good' : 'text-warn'}`,
+                  className: `text-right num ${Math.abs(r.gapPct) <= 1 ? 'text-muted' : 'text-warn'}`,
                 },
                 `${formatSignedPct(r.gapPct).replace(' %', ' pp')}`
               ),
@@ -1677,7 +1762,7 @@ function RebalanceCalculatorPanel({
                   ? h(
                       'div',
                       null,
-                      h('span', { className: 'badge badge-good', style: { fontSize: '12.5px' } }, `+${formatEUR(r.buyEUR)}`),
+                      h('strong', { className: 'text-good' }, `+${formatEUR(r.buyEUR)}`),
                       r.estShares > 0
                         ? h('div', { style: { fontSize: '11px', color: 'var(--text-muted)' } }, `≈ +${formatShares(r.estShares)} part.`)
                         : null
@@ -1686,7 +1771,7 @@ function RebalanceCalculatorPanel({
               ),
               h(
                 'td',
-                { 'data-label': 'Peso Final', className: 'text-right num', style: { fontWeight: '700' } },
+                { 'data-label': 'Peso Final', className: 'text-right num', style: { fontWeight: '600' } },
                 formatPct(r.postPct)
               )
             )
@@ -1896,7 +1981,7 @@ function InlineQuickCurveUpdater({
     'div',
     {
       className: 'card',
-      style: { marginBottom: '16px', borderLeft: '4px solid var(--accent)' },
+      style: { marginBottom: '20px' },
       ref: gridRef,
     },
     h(
@@ -1904,22 +1989,24 @@ function InlineQuickCurveUpdater({
       { onSubmit: handleSaveInline },
       h(
         'div',
-        { className: 'card-header', style: { marginBottom: '10px' } },
+        { className: 'card-header', style: { marginBottom: '12px' } },
         h(
           'div',
           null,
           h(
             'div',
             { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
-            h('h3', { className: 'card-title' }, '⚡ Actualizar Valores de Fondos'),
-            existingSnapForDate
-              ? h('span', { className: 'badge badge-warn' }, `Editando ${formatDateES(date)}`)
-              : h('span', { className: 'badge badge-good' }, `Nueva foto ${formatDateES(date)}`)
+            h('h3', { className: 'card-title' }, 'Actualizar Valores de Fondos'),
+            h(
+              'span',
+              { style: { fontSize: '11.5px', color: 'var(--text-muted)' } },
+              existingSnapForDate ? `(Editando ${formatDateES(date)})` : `(Nueva foto ${formatDateES(date)})`
+            )
           ),
           h(
             'p',
-            { className: 'card-subtitle kb-hint' },
-            '⌨ Flechas ▲▼ cambiar fondo · ◀▶ cambiar columna · Enter guardar'
+            { className: 'card-subtitle desktop-only' },
+            'Flechas ▲▼ cambiar fondo · ◀▶ cambiar columna · Enter guardar'
           )
         ),
         h(
@@ -1937,7 +2024,7 @@ function InlineQuickCurveUpdater({
           h('input', {
             type: 'date',
             className: 'input num',
-            style: { width: '148px', padding: '6px 10px' },
+            style: { width: '146px', padding: '5px 10px' },
             value: date,
             onKeyDown: (e) => {
               if (e.key === 'ArrowLeft') { e.preventDefault(); setDate(shiftISODate(date, -1)); }
@@ -1965,8 +2052,8 @@ function InlineQuickCurveUpdater({
             : null,
           h(
             'button',
-            { type: 'submit', className: 'btn btn-primary' },
-            existingSnapForDate ? 'Actualizar' : '+ Guardar en Curva'
+            { type: 'submit', className: 'btn btn-primary btn-sm' },
+            existingSnapForDate ? 'Actualizar' : 'Guardar en curva'
           )
         )
       ),
@@ -1975,7 +2062,7 @@ function InlineQuickCurveUpdater({
         ? h(
             'div',
             { className: 'alert-box alert-info' },
-            `Aportación registrada en 50/30/20: `,
+            'Aportación registrada en 50/30/20: ',
             h('strong', { className: 'num' }, formatEUR(pendingBudgetSync.amount)),
             ` ("${pendingBudgetSync.concept}"). Usa "+ Compra" en el fondo elegido.`
           )
@@ -1998,7 +2085,7 @@ function InlineQuickCurveUpdater({
               h('th', null, 'APORTADO (€)'),
               h('th', null, 'PARTICIPACIONES'),
               h('th', { className: 'text-right' }, 'TOTAL'),
-              h('th', { className: 'text-right' }, 'Ganancia / Hoy')
+              h('th', { className: 'text-right' }, 'Rentabilidad')
             )
           ),
           h(
@@ -2013,7 +2100,7 @@ function InlineQuickCurveUpdater({
                   { className: 'mobile-full-cell' },
                   h(
                     'div',
-                    { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '700' } },
+                    { style: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '600' } },
                     h('span', { className: 'legend-dot', style: { background: r.color, flexShrink: 0 } }),
                     r.fundName
                   ),
@@ -2037,7 +2124,7 @@ function InlineQuickCurveUpdater({
                     'data-grid-row': String(rIdx),
                     'data-grid-col': '0',
                     className: 'input num',
-                    style: { fontWeight: '700' },
+                    style: { fontWeight: '600' },
                     value: r.valor,
                     onFocus: (e) => e.currentTarget.select(),
                     onKeyDown: (e) => handleCellKeyDown(e, rIdx, 0),
@@ -2081,17 +2168,17 @@ function InlineQuickCurveUpdater({
                 ),
                 h(
                   'td',
-                  { 'data-label': 'Ganancia / Hoy', className: 'text-right num', style: { whiteSpace: 'nowrap' } },
+                  { 'data-label': 'Rentabilidad', className: 'text-right num', style: { whiteSpace: 'nowrap' } },
                   h(
                     'div',
                     { className: r.ganancia >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
-                    `${formatSignedPct(r.rentPct)} (${formatSignedEUR(r.ganancia)})`
+                    `${formatSignedEUR(r.ganancia)} (${formatSignedPct(r.rentPct)})`
                   ),
                   refPriorSnap
                     ? h(
                         'div',
                         { style: { fontSize: '11px', color: r.efMercado >= 0 ? 'var(--good)' : 'var(--danger)' } },
-                        `Hoy: ${formatSignedEUR(r.efMercado)}${
+                        `Sesión: ${formatSignedEUR(r.efMercado)}${
                           Math.abs(r.nuevaAp) > 0.005 ? ` · Ap.: ${formatSignedEUR(r.nuevaAp)}` : ''
                         }`
                       )
@@ -2167,8 +2254,8 @@ function InlineQuickCurveUpdater({
         h('span', null, 'Aportado: ', h('strong', null, formatEUR(sumAportado))),
         h(
           'span',
-          { className: sumGanancia >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '700' } },
-          `Ganancia: ${formatSignedPct(sumRentPct)} (${formatSignedEUR(sumGanancia)})`
+          { className: sumGanancia >= 0 ? 'text-good' : 'text-danger', style: { fontWeight: '600' } },
+          `Rentabilidad: ${formatSignedEUR(sumGanancia)} (${formatSignedPct(sumRentPct)})`
         ),
         refPriorSnap
           ? h(
@@ -2242,7 +2329,7 @@ function ManualSnapshotModal({ modalState, funds, onClose, onSaved, showToast })
       h(
         'div',
         { className: 'modal-header' },
-        h('h3', { className: 'card-title' }, `Editar Foto (${formatDateES(date)})`),
+        h('h3', { className: 'card-title' }, `Editar Registro (${formatDateES(date)})`),
         h('button', { type: 'button', className: 'btn btn-ghost btn-sm', onClick: onClose }, '✕')
       ),
       h(
@@ -2417,8 +2504,8 @@ function ExcelImportWizardModal({ onClose, showToast }) {
                 style: { display: 'none' },
                 onChange: (e) => handleFile(e.target.files && e.target.files[0]),
               }),
-              h('div', { style: { fontSize: '28px', marginBottom: '8px' } }, '📊'),
-              h('div', { style: { fontWeight: '700', fontSize: '15px', marginBottom: '4px' } }, loading ? 'Analizando Hoja1...' : 'Selecciona o arrastra FONDOS DE INVERSIÓN.xlsx')
+              h('div', { style: { fontWeight: '600', fontSize: '15px', marginBottom: '4px' } }, loading ? 'Analizando Hoja1...' : 'Selecciona o arrastra FONDOS DE INVERSIÓN.xlsx'),
+              h('div', { style: { fontSize: '12.5px', color: 'var(--text-muted)' } }, 'Compatible con bloques verticales y resumen anual L:O')
             )
           : h(
               'div',
@@ -2427,7 +2514,7 @@ function ExcelImportWizardModal({ onClose, showToast }) {
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' } },
                 h('span', { className: 'badge badge-good' }, `✓ Hoja "${analysis.sheetName}"`),
-                h('span', { className: 'badge badge-accent num' }, `${analysis.blocks.length} bloques`),
+                h('span', { className: 'badge badge-neutral num' }, `${analysis.blocks.length} bloques`),
                 h('span', { className: 'badge badge-neutral num' }, `${analysis.funds.length} fondos`)
               ),
               analysis.undatedBlocks.length > 0
@@ -2569,7 +2656,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
               'div',
               { key: y.year, className: 'kpi-card' },
               h('div', { className: 'kpi-label' }, `Consolidado ${y.year}`),
-              h('div', { className: 'kpi-value num text-good' }, formatSignedEUR(y.ganado)),
+              h('div', { className: `kpi-value num ${y.ganado >= 0 ? 'text-good' : 'text-danger'}` }, formatSignedEUR(y.ganado)),
               h('div', { className: 'kpi-meta num' }, `Aportado ${formatEUR(y.aportado)}`)
             )
           )
@@ -2577,7 +2664,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
       : null,
     h(
       'div',
-      { className: 'card', style: { marginBottom: '16px' } },
+      { className: 'card', style: { marginBottom: '20px' } },
       h(
         'div',
         { className: 'card-header' },
@@ -2603,7 +2690,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
                   h('th', { className: 'text-right' }, 'Ganado'),
                   h('th', { className: 'text-right' }, 'Rentabilidad'),
                   h('th', { className: 'text-right' }, 'Media'),
-                  h('th', { className: 'text-right' }, 'Acciones')
+                  h('th', { className: 'text-right' }, '')
                 )
               ),
               h(
@@ -2614,7 +2701,7 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
                     'tr',
                     { key: item.id },
                     h('td', { 'data-label': 'Fondo', style: { fontWeight: '600' } }, item.fundName),
-                    h('td', { 'data-label': 'Año', className: 'num', style: { fontWeight: '700' } }, item.year),
+                    h('td', { 'data-label': 'Año', className: 'num', style: { fontWeight: '600' } }, item.year),
                     h('td', { 'data-label': 'Aportado', className: 'text-right num' }, formatEUR(item.aportado)),
                     h('td', { 'data-label': 'Ganado', className: `text-right num ${item.ganado >= 0 ? 'text-good' : 'text-danger'}`, style: { fontWeight: '600' } }, formatSignedEUR(item.ganado)),
                     h('td', { 'data-label': 'Rentabilidad', className: 'text-right num' }, formatPct(item.rentabilidadPct)),
@@ -2623,22 +2710,38 @@ function AnnualSummaryPanel({ annualSummaries, funds, showToast }) {
                       'td',
                       { 'data-label': 'Acciones', className: 'text-right' },
                       h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'btn btn-ghost btn-sm',
-                          onClick: () => {
-                            setEditingId(item.id);
-                            setFundName(item.fundName);
-                            setYear(String(item.year));
-                            setAportado(String(item.aportado).replace('.', ','));
-                            setGanado(String(item.ganado).replace('.', ','));
-                            setRentPct(String(item.rentabilidadPct).replace('.', ','));
+                        'div',
+                        { className: 'icon-actions' },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'icon-btn',
+                            title: 'Editar año',
+                            'aria-label': 'Editar año',
+                            onClick: () => {
+                              setEditingId(item.id);
+                              setFundName(item.fundName);
+                              setYear(String(item.year));
+                              setAportado(String(item.aportado).replace('.', ','));
+                              setGanado(String(item.ganado).replace('.', ','));
+                              setRentPct(String(item.rentabilidadPct).replace('.', ','));
+                            },
                           },
-                        },
-                        'Editar'
-                      ),
-                      h('button', { type: 'button', className: 'btn btn-ghost btn-sm text-danger', onClick: () => deleteAnnualSummary(item.id) }, '✕')
+                          h(IconEdit, null)
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'icon-btn danger',
+                            title: 'Eliminar año',
+                            'aria-label': 'Eliminar año',
+                            onClick: () => deleteAnnualSummary(item.id),
+                          },
+                          h(IconTrash, null)
+                        )
+                      )
                     )
                   )
                 )
