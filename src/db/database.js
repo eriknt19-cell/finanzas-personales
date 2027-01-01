@@ -32,6 +32,13 @@ export const DEFAULT_SETTINGS = {
   initialLiquidSavings: 0,
   cashBalanceAdjustment: 0,
   emergencyFundGoal: 2000,
+  periodConfig: {
+    defaultMode: 'paycheck', // 'paycheck' | 'fixed_day' | 'custom' | 'month'
+    fixedStartDay: 21,
+    customStart: '',
+    customEnd: '',
+    cycleLengthDays: 30,
+  },
   quickShortcuts: [
     { id: 'qs_desayuno', label: '☕ Desayuno', kind: 'expense', block: 'wants', categoryId: 'cat_ocio', concept: 'DESAYUNO', defaultAmount: '' },
     { id: 'qs_gasolina', label: '⛽ Gasolina', kind: 'expense', block: 'needs', categoryId: 'cat_transporte', concept: 'GASOLINA', defaultAmount: '' },
@@ -229,6 +236,7 @@ function formatStateFromRaw(raw) {
     settings[entry.key] = entry.value;
   }
   settings.targets = { ...DEFAULT_SETTINGS.targets, ...(settings.targets || {}) };
+  settings.periodConfig = { ...DEFAULT_SETTINGS.periodConfig, ...(settings.periodConfig || {}) };
   settings.deletedRecords = { ...(settings.deletedRecords || {}) };
 
   const categories = raw.categories.slice().sort((a, b) => (a.order || 0) - (b.order || 0));

@@ -1,7 +1,7 @@
 // Main Application Shell: Theme-Color Sync (#0b1120), Global Mobile Quick-Entry Trigger,
-// Hybrid Disk + iPhone Cloud Auto-Save Status, Privacy Mask & Assisted Sync
+// Flexible Paycheck / Fixed-Day / Custom Period Hydration, Hybrid Disk + iPhone Cloud Auto-Save Status & Privacy Mask
 
-import { h, useState, useEffect, useCallback } from './lib/ui.js';
+import { h, useState, useEffect, useCallback, useRef } from './lib/ui.js';
 import {
   loadAllState,
   subscribeDB,
@@ -12,11 +12,12 @@ import {
   isLocalPCServer,
 } from './db/database.js';
 import { getCloudConfig } from './db/cloudSync.js';
+import { resolveFixedDayCycleForDate } from './domain/budgetEngine.js';
 import { BudgetView, QuickMovementSheet } from './components/BudgetView.js';
 import { InvestmentsView } from './components/InvestmentsView.js';
 import { ExpenseAnalyticsView } from './components/ExpenseAnalyticsView.js';
 import { BackupView } from './components/BackupModal.js';
-import { formatEUR, formatDateES, setPrivacyMask } from './domain/formatters.js';
+import { formatEUR, formatDateES, todayISO, setPrivacyMask } from './domain/formatters.js';
 
 const THEME_COLORS = {
   dark: '#0b1120',
@@ -45,10 +46,15 @@ export function App() {
   const [activeTab, setActiveTab] = useState('budget');
   const [toasts, setToasts] = useState([]);
   const [mobileQuickSheet, setMobileQuickSheet] = useState({ open: false, editingTx: null });
+  const periodHydratedRef = useRef(false);
 
   const now = new Date();
   const [periodFilter, setPeriodFilter] = useState({
-    mode: 'month',
+    mode: 'paycheck', // 'paycheck' | 'fixed_day' | 'custom' | 'month' | 'quarter' | 'year'
+    paycheckIndex: null, // null = latest active paycheck cycle
+    fixedStartDay: 21,
+    customStart: '',
+    customEnd: '',
     year: now.getFullYear(),
     month: now.getMonth() + 1,
     quarter: Math.floor(now.getMonth() / 3) + 1,
@@ -62,6 +68,24 @@ export function App() {
     setState(next);
     setAutoSave({ ...getAutoSaveStatus() });
     applyThemeToDocument(next.settings.theme || 'dark');
+
+    if (!periodHydratedRef.current) {
+      periodHydratedRef.current = true;
+      const pCfg = next.settings.periodConfig || {};
+      const defMode = pCfg.defaultMode || 'paycheck';
+      const fDay = Math.max(1, Math.min(31, Number(pCfg.fixedStartDay) || 21));
+      const fixedYM = resolveFixedDayCycleForDate(todayISO(), fDay);
+      setPeriodFilter((pf) => ({
+        ...pf,
+        mode: defMode,
+        paycheckIndex: null,
+        fixedStartDay: fDay,
+        customStart: pCfg.customStart || '',
+        customEnd: pCfg.customEnd || '',
+        year: defMode === 'fixed_day' ? fixedYM.year : pf.year,
+        month: defMode === 'fixed_day' ? fixedYM.month : pf.month,
+      }));
+    }
   }, []);
 
   useEffect(() => {
@@ -75,6 +99,13 @@ export function App() {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3400);
+  }, []);
+
+  const handlePaycheckCycleCreated = useCallback(() => {
+    setPeriodFilter((pf) => ({
+      ...pf,
+      paycheckIndex: null,
+    }));
   }, []);
 
   if (!state) {
@@ -114,7 +145,12 @@ export function App() {
       linkedSnapshotId: pendingInvToBudget.snapshotId,
     });
     const dParts = pendingInvToBudget.date.split('-').map(Number);
-    setPeriodFilter((pf) => ({ ...pf, year: dParts[0], month: dParts[1] }));
+    setPeriodFilter((pf) => {
+      if (pf.mode === 'month' || pf.mode === 'quarter' || pf.mode === 'year') {
+        return { ...pf, year: dParts[0], month: dParts[1] };
+      }
+      return pf;
+    });
     setPendingInvToBudget(null);
     showToast('Aportación vinculada en 50/30/20.', 'good');
   };
@@ -370,6 +406,7 @@ export function App() {
             periodFilter,
             setPeriodFilter,
             onOpenMobileQuickSheet: (tx = null) => setMobileQuickSheet({ open: true, editingTx: tx }),
+            onPaycheckCycleCreated: handlePaycheckCycleCreated,
             onSuggestInvestmentSnapshot: (info) => setPendingBudgetToInv(info),
             pendingSnapshotSync: pendingInvToBudget,
             onAcceptSnapshotSync: handleAcceptInvToBudget,
@@ -397,7 +434,7 @@ export function App() {
         : null
     ),
 
-    // Mobile Bottom Navigation with Fixed Center Primary Action (+ Nuevo movimiento — Flujo 1)
+    // Mobile Bottom Navigation with Fixed Center Primary Action (+ Añadir — Flujo 1)
     h(
       'nav',
       { className: 'mobile-bottomnav' },
@@ -446,6 +483,7 @@ export function App() {
           state,
           editingTx: mobileQuickSheet.editingTx,
           onClose: () => setMobileQuickSheet({ open: false, editingTx: null }),
+          onPaycheckCycleCreated: handlePaycheckCycleCreated,
           onSuggestInvestmentSnapshot: (info) => setPendingBudgetToInv(info),
           showToast,
         })

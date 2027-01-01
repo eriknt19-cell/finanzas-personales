@@ -1,12 +1,10 @@
 // Module A: Flujo 1 (Alta Rápida Móvil + Barra Compacta Escritorio) & Flujo 2 (Consulta 50/30/20)
-// Intact 50/30/20 calculation engine, net reimbursements, liquid emergency coverage & recurring templates.
+// Flexible Budget Periods: Por cobro de nómina ("paycheck"), Día fijo ("fixed_day"), Rango manual ("custom") & Mes/Trim./Año.
 
 import { h, useState, useMemo, useRef, useEffect } from '../lib/ui.js';
 import {
   formatEUR,
-  formatSignedEUR,
   formatPct,
-  formatSignedPct,
   formatDateES,
   parseFlexibleNumber,
   todayISO,
@@ -15,6 +13,9 @@ import {
 } from '../domain/formatters.js';
 import {
   BLOCK_META,
+  shiftISODate,
+  resolveFixedDayCycleForDate,
+  resolveTemplateDateInPeriod,
   getPeriodBounds,
   compute503020Summary,
   computeGlobalPosition,
@@ -41,7 +42,7 @@ const UNIFIED_TYPES = [
   { id: 'wants', label: 'Deseos', short: 'Deseos (30%)', kind: 'expense', block: 'wants' },
   { id: 'savings', label: 'Ahorro', short: 'Ahorro líquido', kind: 'allocation', block: 'savings' },
   { id: 'investment', label: 'Inversión', short: 'Inversión fondos', kind: 'allocation', block: 'investment' },
-  { id: 'income', label: 'Ingreso', short: 'Ingreso (+)', kind: 'income', block: null },
+  { id: 'income', label: 'Ingreso', short: 'Ingreso / Nómina (+)', kind: 'income', block: null },
   { id: 'reimbursement', label: 'Reembolso', short: 'Reembolso (-gasto)', kind: 'reimbursement', block: 'needs' },
 ];
 
@@ -51,12 +52,6 @@ function unifiedTypeFromTx(tx) {
   if (tx.kind === 'reimbursement') return 'reimbursement';
   if (tx.kind === 'allocation') return tx.block === 'investment' ? 'investment' : 'savings';
   return tx.block === 'wants' ? 'wants' : 'needs';
-}
-
-function shiftISODate(iso, deltaDays) {
-  const [y, m, d] = String(iso).split('-').map(Number);
-  const dt = new Date(y || 2026, (m || 1) - 1, (d || 1) + deltaDays);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
 function isMobileViewport() {
@@ -127,11 +122,13 @@ function buildUnifiedSuggestions(settings) {
  * FLUJO 1 (Prioridad Máxima): Compact Mobile Bottom-Sheet Quick Entry
  * Mandatory field order:
  * 1) Importe (numeric keypad) -> 2) Tipo/Bloque 50/30/20 -> 3) Concepto (+ recurrencias) -> 4) Categoría -> 5) Fecha (hoy)
+ * Includes 1-tap "Iniciar nuevo ciclo 50/30/20" toggle whenever registering an Income / Nómina.
  */
 export function QuickMovementSheet({
   state,
   editingTx = null,
   onClose,
+  onPaycheckCycleCreated,
   onSuggestInvestmentSnapshot,
   showToast,
 }) {
@@ -146,6 +143,9 @@ export function QuickMovementSheet({
   const [categoryId, setCategoryId] = useState(() => (editingTx ? editingTx.categoryId || '' : ''));
   const [incomeType, setIncomeType] = useState(() =>
     editingTx && editingTx.incomeType ? editingTx.incomeType : 'fixed'
+  );
+  const [startsPayCycle, setStartsPayCycle] = useState(() =>
+    editingTx ? Boolean(editingTx.startsPayCycle) : true
   );
   const [date, setDate] = useState(() => (editingTx ? editingTx.date : todayISO()));
   const [coveredBySavings, setCoveredBySavings] = useState(() =>
@@ -186,11 +186,30 @@ export function QuickMovementSheet({
     ? candidateCategories[0].id
     : '';
 
+  const handleSelectUType = (nextId) => {
+    setUType(nextId);
+    if (!editingTx && nextId === 'income') {
+      setStartsPayCycle(incomeType === 'fixed');
+    }
+  };
+
+  const handleSelectIncomeType = (nextIncomeType) => {
+    setIncomeType(nextIncomeType);
+    if (!editingTx) {
+      setStartsPayCycle(nextIncomeType === 'fixed');
+    }
+  };
+
   const applySuggestion = (sug) => {
     setUType(sug.unifiedType);
     setConcept(sug.concept);
     if (sug.categoryId) setCategoryId(sug.categoryId);
-    if (sug.incomeType) setIncomeType(sug.incomeType);
+    if (sug.incomeType) {
+      setIncomeType(sug.incomeType);
+      if (!editingTx && sug.unifiedType === 'income') {
+        setStartsPayCycle(sug.incomeType === 'fixed');
+      }
+    }
     if (sug.amount && !amountStr.trim()) {
       setAmountStr(String(sug.amount).replace('.', ','));
     } else if (amountRef.current && !amountStr.trim()) {
@@ -206,7 +225,16 @@ export function QuickMovementSheet({
       const nextUType = unifiedTypeFromTx(match);
       setUType(nextUType);
       if (match.categoryId) setCategoryId(match.categoryId);
-      if (match.incomeType) setIncomeType(match.incomeType);
+      if (match.incomeType) {
+        setIncomeType(match.incomeType);
+        if (nextUType === 'income') {
+          setStartsPayCycle(
+            match.startsPayCycle !== undefined
+              ? Boolean(match.startsPayCycle)
+              : match.incomeType === 'fixed'
+          );
+        }
+      }
     }
   };
 
@@ -227,6 +255,8 @@ export function QuickMovementSheet({
         ? (catObj && catObj.block) || 'needs'
         : activeMode.block;
 
+    const isPaycheckStart = activeMode.kind === 'income' && Boolean(startsPayCycle);
+
     const payload = {
       id: editingTx ? editingTx.id : undefined,
       date: date || todayISO(),
@@ -235,7 +265,9 @@ export function QuickMovementSheet({
       concept:
         concept.trim() ||
         (activeMode.kind === 'income'
-          ? incomeType === 'fixed'
+          ? isPaycheckStart
+            ? 'Nómina'
+            : incomeType === 'fixed'
             ? 'Ingreso fijo'
             : 'Ingreso variable'
           : catObj
@@ -243,13 +275,25 @@ export function QuickMovementSheet({
           : 'Movimiento'),
       notes: notes.trim(),
       incomeType: activeMode.kind === 'income' ? incomeType : undefined,
+      startsPayCycle: activeMode.kind === 'income' ? isPaycheckStart : undefined,
       block: resolvedBlock,
       categoryId: activeMode.kind === 'income' ? undefined : effectiveCatId,
       coveredBySavings: activeMode.kind === 'expense' ? coveredBySavings : false,
     };
 
     const saved = await saveTransaction(payload);
-    showToast(editingTx ? 'Movimiento actualizado.' : 'Movimiento registrado.', 'good');
+    if (isPaycheckStart && onPaycheckCycleCreated) {
+      onPaycheckCycleCreated();
+    }
+
+    showToast(
+      isPaycheckStart && !editingTx
+        ? 'Nómina registrada · Nuevo ciclo 50/30/20 iniciado.'
+        : editingTx
+        ? 'Movimiento actualizado.'
+        : 'Movimiento registrado.',
+      'good'
+    );
 
     if (!editingTx && activeMode.id === 'investment' && onSuggestInvestmentSnapshot) {
       onSuggestInvestmentSnapshot({
@@ -329,7 +373,7 @@ export function QuickMovementSheet({
                     key: t.id,
                     type: 'button',
                     className: `type-pill ${uType === t.id ? 'active' : ''}`,
-                    onClick: () => setUType(t.id),
+                    onClick: () => handleSelectUType(t.id),
                   },
                   t.label
                 )
@@ -348,7 +392,7 @@ export function QuickMovementSheet({
               className: 'input',
               placeholder:
                 uType === 'income'
-                  ? 'Ej: Nómina, extra...'
+                  ? 'Ej: Nómina enero, extra...'
                   : uType === 'reimbursement'
                   ? 'Ej: Bizum cena...'
                   : 'Ej: Mercadona, Gasolina, Café...',
@@ -389,10 +433,10 @@ export function QuickMovementSheet({
                     {
                       className: 'select',
                       value: incomeType,
-                      onChange: (e) => setIncomeType(e.target.value),
+                      onChange: (e) => handleSelectIncomeType(e.target.value),
                     },
-                    h('option', { value: 'fixed' }, 'Ingreso fijo'),
-                    h('option', { value: 'variable' }, 'Ingreso variable')
+                    h('option', { value: 'fixed' }, 'Nómina / Fijo'),
+                    h('option', { value: 'variable' }, 'Extra / Variable')
                   )
                 : h(
                     'select',
@@ -417,6 +461,30 @@ export function QuickMovementSheet({
               })
             )
           ),
+
+          // Paycheck Cycle Trigger (Visible immediately whenever Ingreso is selected)
+          activeMode.kind === 'income'
+            ? h(
+                'label',
+                { className: 'checkbox-row' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: startsPayCycle,
+                  onChange: (e) => setStartsPayCycle(e.target.checked),
+                  style: { marginTop: '2px' },
+                }),
+                h(
+                  'span',
+                  null,
+                  h('strong', { style: { display: 'block', color: 'var(--text-primary)' } }, 'Iniciar nuevo ciclo 50/30/20'),
+                  h(
+                    'span',
+                    { style: { fontSize: '11.5px', color: 'var(--text-muted)' } },
+                    'Cierra el periodo anterior y arranca uno nuevo desde esta nómina (desmárcalo si es un ingreso extra o 2º pago).'
+                  )
+                )
+              )
+            : null,
 
           // Optional Extra Options (collapsed by default to keep bottom-sheet compact)
           h(
@@ -471,13 +539,14 @@ export function QuickMovementSheet({
 }
 
 /**
- * FLUJO 2: Consulta de Gastos 50/30/20 + Barra Compacta Colapsable en Escritorio
+ * FLUJO 2: Consulta de Gastos 50/30/20 + Selector Flexible de Periodos (Nómina / Día fijo / Fechas / Mes)
  */
 export function BudgetView({
   state,
   periodFilter,
   setPeriodFilter,
   onOpenMobileQuickSheet,
+  onPaycheckCycleCreated,
   onSuggestInvestmentSnapshot,
   pendingSnapshotSync,
   onAcceptSnapshotSync,
@@ -485,6 +554,7 @@ export function BudgetView({
   showToast,
 }) {
   const { settings, categories, transactions, snapshots, snapshotItems } = state;
+  const periodConfig = settings.periodConfig || DEFAULT_SETTINGS.periodConfig;
   const desktopBarRef = useRef(null);
   const desktopAmountRef = useRef(null);
 
@@ -496,6 +566,7 @@ export function BudgetView({
   const [txConcept, setTxConcept] = useState('');
   const [txCategoryId, setTxCategoryId] = useState('');
   const [txIncomeType, setTxIncomeType] = useState('fixed');
+  const [txStartsPayCycle, setTxStartsPayCycle] = useState(true);
   const [txDate, setTxDate] = useState(todayISO());
   const [txCoveredBySavings, setTxCoveredBySavings] = useState(false);
   const [txNotes, setTxNotes] = useState('');
@@ -525,15 +596,19 @@ export function BudgetView({
     return round2(sum);
   }, [snapshots, snapshotItems]);
 
-  const periodBounds = useMemo(() => getPeriodBounds(periodFilter), [periodFilter]);
+  const periodBounds = useMemo(
+    () => getPeriodBounds(periodFilter, transactions, periodConfig),
+    [periodFilter, transactions, periodConfig]
+  );
+
   const summary = useMemo(
     () => compute503020Summary(transactions, categories, settings.targets, periodBounds),
     [transactions, categories, settings.targets, periodBounds]
   );
 
   const globalPos = useMemo(
-    () => computeGlobalPosition(transactions, categories, settings, latestPortfolioTotal),
-    [transactions, categories, settings, latestPortfolioTotal]
+    () => computeGlobalPosition(transactions, categories, settings, latestPortfolioTotal, periodBounds),
+    [transactions, categories, settings, latestPortfolioTotal, periodBounds]
   );
 
   const liquidBalances = globalPos.liquid;
@@ -548,17 +623,16 @@ export function BudgetView({
     ? settings.recurringTemplates
     : DEFAULT_SETTINGS.recurringTemplates;
 
-  const activeMonthYM = `${periodFilter.year}-${String(periodFilter.month).padStart(2, '0')}`;
   const pendingRecurringCount = useMemo(() => {
     if (recurringTemplates.length === 0) return 0;
-    const monthTxs = transactions.filter((t) => t.date && t.date.startsWith(activeMonthYM));
+    const periodTxs = summary.periodTransactions;
     return recurringTemplates.filter((tpl) => {
       const norm = (tpl.concept || '').trim().toLowerCase();
-      return !monthTxs.some(
+      return !periodTxs.some(
         (tx) => tx.kind === tpl.kind && (tx.concept || '').trim().toLowerCase() === norm
       );
     }).length;
-  }, [recurringTemplates, transactions, activeMonthYM]);
+  }, [recurringTemplates, summary.periodTransactions]);
 
   const activeMode = UNIFIED_TYPES.find((t) => t.id === uType) || UNIFIED_TYPES[0];
   const candidateCategories = useMemo(() => {
@@ -617,8 +691,63 @@ export function BudgetView({
     }
   };
 
+  const persistPeriodConfigPatch = (patch) => {
+    saveSetting('periodConfig', { ...periodConfig, ...patch });
+  };
+
+  const handleSwitchPeriodMode = (nextMode) => {
+    if (nextMode === 'fixed_day') {
+      const fDay = Math.max(1, Math.min(31, Number(periodFilter.fixedStartDay || periodConfig.fixedStartDay) || 21));
+      const ym = resolveFixedDayCycleForDate(todayISO(), fDay);
+      setPeriodFilter({
+        ...periodFilter,
+        mode: 'fixed_day',
+        fixedStartDay: fDay,
+        year: ym.year,
+        month: ym.month,
+      });
+      persistPeriodConfigPatch({ defaultMode: 'fixed_day', fixedStartDay: fDay });
+    } else if (nextMode === 'paycheck') {
+      setPeriodFilter({
+        ...periodFilter,
+        mode: 'paycheck',
+        paycheckIndex: null,
+      });
+      persistPeriodConfigPatch({ defaultMode: 'paycheck' });
+    } else if (nextMode === 'custom') {
+      const cStart = periodFilter.customStart || periodConfig.customStart || periodBounds.start || todayISO();
+      const cEnd = periodFilter.customEnd !== undefined ? periodFilter.customEnd : periodConfig.customEnd || '';
+      setPeriodFilter({
+        ...periodFilter,
+        mode: 'custom',
+        customStart: cStart,
+        customEnd: cEnd,
+      });
+      persistPeriodConfigPatch({ defaultMode: 'custom', customStart: cStart, customEnd: cEnd });
+    } else {
+      const now = new Date();
+      setPeriodFilter({
+        ...periodFilter,
+        mode: nextMode,
+        year: now.getFullYear(),
+        month: now.getMonth() + 1,
+        quarter: Math.floor(now.getMonth() / 3) + 1,
+      });
+      persistPeriodConfigPatch({ defaultMode: nextMode });
+    }
+  };
+
   const shiftPeriod = (dir) => {
-    if (periodFilter.mode === 'month') {
+    if (periodFilter.mode === 'paycheck') {
+      const cycles = periodBounds.cycles || [];
+      if (cycles.length === 0) return;
+      const curIdx = periodBounds.cycleIndex ?? cycles.length - 1;
+      const nextIdx = Math.max(0, Math.min(cycles.length - 1, curIdx + dir));
+      setPeriodFilter({
+        ...periodFilter,
+        paycheckIndex: nextIdx === cycles.length - 1 ? null : nextIdx,
+      });
+    } else if (periodFilter.mode === 'month' || periodFilter.mode === 'fixed_day') {
       let m = periodFilter.month + dir;
       let y = periodFilter.year;
       if (m < 1) { m = 12; y -= 1; }
@@ -630,9 +759,36 @@ export function BudgetView({
       if (q < 1) { q = 4; y -= 1; }
       if (q > 4) { q = 1; y += 1; }
       setPeriodFilter({ ...periodFilter, year: y, quarter: q });
-    } else {
+    } else if (periodFilter.mode === 'year') {
       setPeriodFilter({ ...periodFilter, year: periodFilter.year + dir });
     }
+  };
+
+  const handleChangeFixedStartDay = (newDay) => {
+    const clamped = Math.max(1, Math.min(31, Number(newDay) || 21));
+    const ym = resolveFixedDayCycleForDate(todayISO(), clamped);
+    setPeriodFilter({
+      ...periodFilter,
+      mode: 'fixed_day',
+      fixedStartDay: clamped,
+      year: ym.year,
+      month: ym.month,
+    });
+    persistPeriodConfigPatch({ defaultMode: 'fixed_day', fixedStartDay: clamped });
+  };
+
+  const handleUpdateCustomDates = (nextStart, nextEnd) => {
+    setPeriodFilter({
+      ...periodFilter,
+      mode: 'custom',
+      customStart: nextStart,
+      customEnd: nextEnd,
+    });
+    persistPeriodConfigPatch({
+      defaultMode: 'custom',
+      customStart: nextStart,
+      customEnd: nextEnd,
+    });
   };
 
   const resetDesktopForm = () => {
@@ -641,6 +797,7 @@ export function BudgetView({
     setTxConcept('');
     setTxCoveredBySavings(false);
     setTxNotes('');
+    setTxStartsPayCycle(txIncomeType === 'fixed');
   };
 
   const applyDesktopSuggestion = (sug) => {
@@ -649,7 +806,12 @@ export function BudgetView({
     setUType(sug.unifiedType);
     setTxConcept(sug.concept);
     if (sug.categoryId) setTxCategoryId(sug.categoryId);
-    if (sug.incomeType) setTxIncomeType(sug.incomeType);
+    if (sug.incomeType) {
+      setTxIncomeType(sug.incomeType);
+      if (sug.unifiedType === 'income') {
+        setTxStartsPayCycle(sug.incomeType === 'fixed');
+      }
+    }
     if (sug.amount && !txAmount.trim()) {
       setTxAmount(String(sug.amount).replace('.', ','));
     }
@@ -700,9 +862,19 @@ export function BudgetView({
     if (editingTxId) return;
     const match = conceptMemory.byNormConcept.get(val.trim().toLowerCase());
     if (match) {
-      setUType(unifiedTypeFromTx(match));
+      const nextU = unifiedTypeFromTx(match);
+      setUType(nextU);
       if (match.categoryId) setTxCategoryId(match.categoryId);
-      if (match.incomeType) setTxIncomeType(match.incomeType);
+      if (match.incomeType) {
+        setTxIncomeType(match.incomeType);
+        if (nextU === 'income') {
+          setTxStartsPayCycle(
+            match.startsPayCycle !== undefined
+              ? Boolean(match.startsPayCycle)
+              : match.incomeType === 'fixed'
+          );
+        }
+      }
     }
   };
 
@@ -719,6 +891,7 @@ export function BudgetView({
     setTxConcept(tx.concept || '');
     setTxCategoryId(tx.categoryId || '');
     setTxIncomeType(tx.incomeType || 'fixed');
+    setTxStartsPayCycle(Boolean(tx.startsPayCycle));
     setTxCoveredBySavings(Boolean(tx.coveredBySavings));
     setTxNotes(tx.notes || '');
     if (tx.notes || tx.coveredBySavings) setShowDesktopExtra(true);
@@ -747,6 +920,8 @@ export function BudgetView({
         ? (catObj && catObj.block) || 'needs'
         : activeMode.block;
 
+    const isPaycheckStart = activeMode.kind === 'income' && Boolean(txStartsPayCycle);
+
     const payload = {
       id: editingTxId || undefined,
       date: txDate || todayISO(),
@@ -755,7 +930,9 @@ export function BudgetView({
       concept:
         txConcept.trim() ||
         (activeMode.kind === 'income'
-          ? txIncomeType === 'fixed'
+          ? isPaycheckStart
+            ? 'Nómina'
+            : txIncomeType === 'fixed'
             ? 'Ingreso fijo'
             : 'Ingreso variable'
           : catObj
@@ -763,6 +940,7 @@ export function BudgetView({
           : 'Movimiento'),
       notes: txNotes.trim(),
       incomeType: activeMode.kind === 'income' ? txIncomeType : undefined,
+      startsPayCycle: activeMode.kind === 'income' ? isPaycheckStart : undefined,
       block: resolvedBlock,
       categoryId: activeMode.kind === 'income' ? undefined : effectiveCatId,
       coveredBySavings: activeMode.kind === 'expense' ? txCoveredBySavings : false,
@@ -770,9 +948,20 @@ export function BudgetView({
 
     const saved = await saveTransaction(payload);
     const wasNewInv = !editingTxId && activeMode.id === 'investment';
+    const wasNewPaycheck = !editingTxId && isPaycheckStart;
+
+    if (isPaycheckStart) {
+      if (onPaycheckCycleCreated) onPaycheckCycleCreated();
+      else setPeriodFilter((pf) => ({ ...pf, paycheckIndex: null }));
+    }
 
     resetDesktopForm();
-    showToast('Movimiento guardado.', 'good');
+    showToast(
+      wasNewPaycheck
+        ? 'Nómina registrada · Nuevo ciclo 50/30/20 iniciado.'
+        : 'Movimiento guardado.',
+      'good'
+    );
 
     setTimeout(() => {
       if (desktopAmountRef.current) desktopAmountRef.current.focus();
@@ -814,6 +1003,9 @@ export function BudgetView({
     (Number(settings.targets.needs) || 0) + (Number(settings.targets.wants) || 0)
   );
   const consumptionExceeded = summary.totalIncome > 0 && summary.consumptionPct > consumptionTargetPct + 2;
+  const isCalendarMode =
+    periodFilter.mode === 'month' || periodFilter.mode === 'quarter' || periodFilter.mode === 'year';
+  const paycheckCycles = periodBounds.cycles || [];
 
   return h(
     'div',
@@ -824,7 +1016,7 @@ export function BudgetView({
       conceptMemory.conceptsList.map((c) => h('option', { key: c, value: c }))
     ),
 
-    // Page Header & Period Controls
+    // Page Header & Flexible Period Mode Controls (Nómina / Día fijo / Fechas / Mes-Año)
     h(
       'div',
       { className: 'page-header' },
@@ -832,11 +1024,16 @@ export function BudgetView({
         'div',
         null,
         h('h1', { className: 'page-title' }, 'Gastos 50/30/20'),
-        h('p', { className: 'page-subtitle num' }, `${periodBounds.label} · Ingresos ${formatEUR(summary.totalIncome)}`)
+        h(
+          'p',
+          { className: 'page-subtitle num' },
+          `${periodBounds.label} · Ingresos ${formatEUR(summary.totalIncome)}`
+        )
       ),
       h(
         'div',
         { className: 'toolbar-group' },
+        // Primary 4-Mode Period System Switcher
         h(
           'div',
           { className: 'segmented' },
@@ -844,66 +1041,243 @@ export function BudgetView({
             'button',
             {
               type: 'button',
-              className: periodFilter.mode === 'month' ? 'active' : '',
-              onClick: () => setPeriodFilter({ ...periodFilter, mode: 'month' }),
+              className: periodFilter.mode === 'paycheck' ? 'active' : '',
+              onClick: () => handleSwitchPeriodMode('paycheck'),
+              title: 'Cambiar de periodo automáticamente al cobrar la nómina',
             },
-            'Mes'
+            'Nómina'
           ),
           h(
             'button',
             {
               type: 'button',
-              className: periodFilter.mode === 'quarter' ? 'active' : '',
-              onClick: () => setPeriodFilter({ ...periodFilter, mode: 'quarter' }),
+              className: periodFilter.mode === 'fixed_day' ? 'active' : '',
+              onClick: () => handleSwitchPeriodMode('fixed_day'),
+              title: 'Ciclo automático desde un día fijo del mes',
             },
-            'Trim.'
+            'Día fijo'
           ),
           h(
             'button',
             {
               type: 'button',
-              className: periodFilter.mode === 'year' ? 'active' : '',
-              onClick: () => setPeriodFilter({ ...periodFilter, mode: 'year' }),
+              className: periodFilter.mode === 'custom' ? 'active' : '',
+              onClick: () => handleSwitchPeriodMode('custom'),
+              title: 'Fijar rango manual de fechas (abierto o cerrado)',
             },
-            'Año'
+            'Fechas'
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: isCalendarMode ? 'active' : '',
+              onClick: () => {
+                if (!isCalendarMode) handleSwitchPeriodMode('month');
+              },
+              title: 'Consultar por mes natural, trimestre o año',
+            },
+            'Mes/Año'
           )
         ),
-        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(-1), 'aria-label': 'Periodo anterior' }, '◀'),
-        periodFilter.mode === 'month'
+
+        // Context Controls for Mode 1: POR COBRO DE NÓMINA
+        periodFilter.mode === 'paycheck'
           ? h(
-              'select',
-              {
-                className: 'select',
-                style: { width: 'auto', padding: '5px 9px' },
-                value: periodFilter.month,
-                onChange: (e) => setPeriodFilter({ ...periodFilter, month: Number(e.target.value) }),
-              },
-              MONTHS_ES.map((m, idx) => h('option', { key: m, value: idx + 1 }, m))
+              'div',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  disabled: paycheckCycles.length === 0 || (periodBounds.cycleIndex ?? 0) <= 0,
+                  onClick: () => shiftPeriod(-1),
+                  'aria-label': 'Ciclo de nómina anterior',
+                },
+                '◀'
+              ),
+              h(
+                'select',
+                {
+                  className: 'select num',
+                  style: { width: 'auto', maxWidth: '250px', padding: '5px 9px' },
+                  value: paycheckCycles.length > 0 ? periodBounds.cycleIndex : 0,
+                  onChange: (e) => {
+                    const idx = Number(e.target.value);
+                    setPeriodFilter({
+                      ...periodFilter,
+                      paycheckIndex: idx === paycheckCycles.length - 1 ? null : idx,
+                    });
+                  },
+                },
+                paycheckCycles.length === 0
+                  ? h('option', { value: 0 }, 'Sin nóminas marcadas aún')
+                  : paycheckCycles.map((c, idx) =>
+                      h('option', { key: c.id, value: idx }, c.optionLabel)
+                    )
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  disabled:
+                    paycheckCycles.length === 0 ||
+                    (periodBounds.cycleIndex ?? 0) >= paycheckCycles.length - 1,
+                  onClick: () => shiftPeriod(1),
+                  'aria-label': 'Ciclo de nómina siguiente',
+                },
+                '▶'
+              )
             )
           : null,
-        periodFilter.mode === 'quarter'
+
+        // Context Controls for Mode 2: DÍA FIJO DEL MES
+        periodFilter.mode === 'fixed_day'
           ? h(
-              'select',
-              {
-                className: 'select',
-                style: { width: 'auto', padding: '5px 9px' },
-                value: periodFilter.quarter,
-                onChange: (e) => setPeriodFilter({ ...periodFilter, quarter: Number(e.target.value) }),
-              },
-              [1, 2, 3, 4].map((q) => h('option', { key: q, value: q }, `${q}T`))
+              'div',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              h(
+                'select',
+                {
+                  className: 'select num',
+                  style: { width: 'auto', padding: '5px 9px' },
+                  value: periodBounds.fixedStartDay,
+                  onChange: (e) => handleChangeFixedStartDay(Number(e.target.value)),
+                  title: 'Día del mes en que empieza cada ciclo',
+                },
+                Array.from({ length: 31 }, (_, i) => i + 1).map((d) =>
+                  h('option', { key: d, value: d }, `Día ${d}`)
+                )
+              ),
+              h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(-1), 'aria-label': 'Ciclo anterior' }, '◀'),
+              h(
+                'span',
+                {
+                  className: 'num',
+                  style: {
+                    fontSize: '12px',
+                    fontWeight: '600',
+                    padding: '5px 9px',
+                    borderRadius: '8px',
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-color)',
+                  },
+                },
+                periodBounds.shortLabel
+              ),
+              h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(1), 'aria-label': 'Ciclo siguiente' }, '▶')
             )
           : null,
-        h(
-          'select',
-          {
-            className: 'select num',
-            style: { width: 'auto', padding: '5px 9px' },
-            value: periodFilter.year,
-            onChange: (e) => setPeriodFilter({ ...periodFilter, year: Number(e.target.value) }),
-          },
-          yearsOptions.map((y) => h('option', { key: y, value: y }, y))
-        ),
-        h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(1), 'aria-label': 'Periodo siguiente' }, '▶'),
+
+        // Context Controls for Mode 3: RANGO MANUAL DE FECHAS
+        periodFilter.mode === 'custom'
+          ? h(
+              'div',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              h('input', {
+                type: 'date',
+                className: 'input num',
+                style: { width: '138px', padding: '5px 8px' },
+                value: periodBounds.start,
+                title: 'Fecha de inicio del ciclo',
+                onChange: (e) =>
+                  handleUpdateCustomDates(e.target.value || todayISO(), periodBounds.customEnd || ''),
+              }),
+              h('span', { className: 'text-muted' }, '→'),
+              h('input', {
+                type: 'date',
+                className: 'input num',
+                style: { width: '138px', padding: '5px 8px' },
+                value: periodBounds.customEnd || '',
+                title: 'Fin del ciclo (vacío = ciclo abierto en curso)',
+                onChange: (e) => handleUpdateCustomDates(periodBounds.start, e.target.value || ''),
+              }),
+              periodBounds.customEnd
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-sm',
+                      onClick: () => handleUpdateCustomDates(periodBounds.start, ''),
+                      title: 'Dejar el final abierto',
+                    },
+                    'Dejar abierto'
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  onClick: () => {
+                    handleUpdateCustomDates(todayISO(), '');
+                    showToast('Nuevo ciclo manual iniciado desde hoy.', 'good');
+                  },
+                  title: 'Iniciar un nuevo ciclo manual desde hoy',
+                },
+                '↻ Nuevo hoy'
+              )
+            )
+          : null,
+
+        // Context Controls for Mode 4: CALENDARIO (Mes / Trimestre / Año)
+        isCalendarMode
+          ? h(
+              'div',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              h(
+                'select',
+                {
+                  className: 'select',
+                  style: { width: 'auto', padding: '5px 9px' },
+                  value: periodFilter.mode,
+                  onChange: (e) => handleSwitchPeriodMode(e.target.value),
+                },
+                h('option', { value: 'month' }, 'Mes'),
+                h('option', { value: 'quarter' }, 'Trim.'),
+                h('option', { value: 'year' }, 'Año')
+              ),
+              h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(-1), 'aria-label': 'Periodo anterior' }, '◀'),
+              periodFilter.mode === 'month'
+                ? h(
+                    'select',
+                    {
+                      className: 'select',
+                      style: { width: 'auto', padding: '5px 9px' },
+                      value: periodFilter.month,
+                      onChange: (e) => setPeriodFilter({ ...periodFilter, month: Number(e.target.value) }),
+                    },
+                    MONTHS_ES.map((m, idx) => h('option', { key: m, value: idx + 1 }, m))
+                  )
+                : null,
+              periodFilter.mode === 'quarter'
+                ? h(
+                    'select',
+                    {
+                      className: 'select',
+                      style: { width: 'auto', padding: '5px 9px' },
+                      value: periodFilter.quarter,
+                      onChange: (e) => setPeriodFilter({ ...periodFilter, quarter: Number(e.target.value) }),
+                    },
+                    [1, 2, 3, 4].map((q) => h('option', { key: q, value: q }, `${q}T`))
+                  )
+                : null,
+              h(
+                'select',
+                {
+                  className: 'select num',
+                  style: { width: 'auto', padding: '5px 9px' },
+                  value: periodFilter.year,
+                  onChange: (e) => setPeriodFilter({ ...periodFilter, year: Number(e.target.value) }),
+                },
+                yearsOptions.map((y) => h('option', { key: y, value: y }, y))
+              ),
+              h('button', { type: 'button', className: 'btn btn-sm', onClick: () => shiftPeriod(1), 'aria-label': 'Periodo siguiente' }, '▶')
+            )
+          : null,
+
         h(
           'button',
           { type: 'button', className: 'btn btn-sm', onClick: () => setShowRecurringModal(true) },
@@ -949,11 +1323,11 @@ export function BudgetView({
         )
       : null,
 
-    // FLUJO 2 — Strip Esencial (Disponible mes, Estado 50/30/20, Ritmo diario, Colchón/Emergencia)
+    // FLUJO 2 — Strip Esencial (Disponible, Estado 50/30/20, Ritmo diario ciclo 30d, Colchón/Emergencia)
     h(
       'section',
       { className: 'essential-strip num' },
-      // 1. Disponible mes
+      // 1. Disponible
       h(
         'div',
         { className: 'strip-card' },
@@ -1002,13 +1376,13 @@ export function BudgetView({
         )
       ),
 
-      // 3. Ritmo diario
+      // 3. Ritmo diario (Ciclo ~30 días desde inicio del periodo activo)
       h(
         'div',
         { className: 'strip-card' },
         h('span', { className: 'strip-label' }, 'Ritmo diario'),
         h('div', { className: 'strip-value' }, `${formatEUR(globalPos.dailyPaceEUR)}/día`),
-        h('div', { className: 'strip-sub' }, `${globalPos.daysRemainingInMonth} días hasta fin de mes`)
+        h('div', { className: 'strip-sub' }, globalPos.paceSubtitle)
       ),
 
       // 4. Colchón / Emergencia
@@ -1095,9 +1469,14 @@ export function BudgetView({
                         const step = e.key === 'ArrowRight' ? 1 : -1;
                         const next = UNIFIED_TYPES[(idx + step + UNIFIED_TYPES.length) % UNIFIED_TYPES.length];
                         setUType(next.id);
+                        if (!editingTxId && next.id === 'income') setTxStartsPayCycle(txIncomeType === 'fixed');
                       } else if (e.key === 'Enter') { e.preventDefault(); handleDesktopSubmit(e); }
                     },
-                    onChange: (e) => setUType(e.target.value),
+                    onChange: (e) => {
+                      const nextId = e.target.value;
+                      setUType(nextId);
+                      if (!editingTxId && nextId === 'income') setTxStartsPayCycle(txIncomeType === 'fixed');
+                    },
                   },
                   UNIFIED_TYPES.map((t) => h('option', { key: t.id, value: t.id }, t.short))
                 )
@@ -1120,7 +1499,7 @@ export function BudgetView({
                 })
               ),
 
-              // 4. Categoría
+              // 4. Categoría / Modalidad
               h(
                 'div',
                 { className: 'field' },
@@ -1137,13 +1516,19 @@ export function BudgetView({
                           else if (e.key === 'ArrowUp') { e.preventDefault(); moveFieldFocus(e.currentTarget, -1); }
                           else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
                             e.preventDefault();
-                            setTxIncomeType(txIncomeType === 'fixed' ? 'variable' : 'fixed');
+                            const nextInc = txIncomeType === 'fixed' ? 'variable' : 'fixed';
+                            setTxIncomeType(nextInc);
+                            if (!editingTxId) setTxStartsPayCycle(nextInc === 'fixed');
                           } else if (e.key === 'Enter') { e.preventDefault(); handleDesktopSubmit(e); }
                         },
-                        onChange: (e) => setTxIncomeType(e.target.value),
+                        onChange: (e) => {
+                          const nextInc = e.target.value;
+                          setTxIncomeType(nextInc);
+                          if (!editingTxId) setTxStartsPayCycle(nextInc === 'fixed');
+                        },
                       },
-                      h('option', { value: 'fixed' }, 'Ingreso fijo'),
-                      h('option', { value: 'variable' }, 'Ingreso variable')
+                      h('option', { value: 'fixed' }, 'Nómina / Fijo'),
+                      h('option', { value: 'variable' }, 'Extra / Variable')
                     )
                   : h(
                       'select',
@@ -1205,13 +1590,30 @@ export function BudgetView({
               )
             ),
 
-            // Subtle suggestion strip + optional note/extra toggle
+            // Subtle suggestion strip + Paycheck cycle checkbox (when Ingreso) + optional note/extra toggle
             h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginTop: '10px' } },
+              { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginTop: '10px' } },
               h(
                 'div',
                 { className: 'quick-chips scroll-x', style: { flex: 1 } },
+                activeMode.kind === 'income'
+                  ? h(
+                      'label',
+                      {
+                        className: `chip-btn ${txStartsPayCycle ? 'active' : ''}`,
+                        style: { cursor: 'pointer', fontWeight: '600' },
+                        title: 'Cierra el ciclo anterior e inicia uno nuevo desde esta nómina',
+                      },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: txStartsPayCycle,
+                        onChange: (e) => setTxStartsPayCycle(e.target.checked),
+                        style: { margin: 0 },
+                      }),
+                      'Iniciar nuevo ciclo 50/30/20'
+                    )
+                  : null,
                 suggestions.map((sug) =>
                   editingShortcuts && sug.rawShortcutId
                     ? h(
@@ -1440,7 +1842,7 @@ export function BudgetView({
           'div',
           null,
           h('h3', { className: 'card-title' }, 'Movimientos'),
-          h('p', { className: 'card-subtitle num' }, `${filteredPeriodTxs.length} registros en ${periodBounds.label}`)
+          h('p', { className: 'card-subtitle num' }, `${filteredPeriodTxs.length} registros · ${periodBounds.label}`)
         ),
         h(
           'div',
@@ -1498,10 +1900,12 @@ export function BudgetView({
                 ? cat.color
                 : BLOCK_META[tx.block]?.color || 'var(--text-muted)';
 
+              const baseIncomeLabel =
+                tx.incomeType === 'variable' ? 'Ingreso variable' : 'Ingreso fijo';
               const catLabel = isIncome
-                ? tx.incomeType === 'variable'
-                  ? 'Ingreso variable'
-                  : 'Ingreso fijo'
+                ? tx.startsPayCycle
+                  ? `${baseIncomeLabel} · Inicio ciclo`
+                  : baseIncomeLabel
                 : isReimb
                 ? `Reembolso · ${cat ? cat.name : 'Gasto'}`
                 : cat
@@ -1623,9 +2027,9 @@ export function BudgetView({
       ? h(RecurringTemplatesModal, {
           templates: recurringTemplates,
           categories,
-          transactions,
-          targetYear: periodFilter.year,
-          targetMonth: periodFilter.month,
+          periodTransactions: summary.periodTransactions,
+          periodBounds,
+          onPaycheckCycleCreated,
           onClose: () => setShowRecurringModal(false),
           showToast,
         })
@@ -1635,6 +2039,7 @@ export function BudgetView({
       ? h(TargetsAndCategoriesModal, {
           settings,
           categories,
+          onSyncPeriodMode: handleSwitchPeriodMode,
           onClose: () => setShowConfigModal(false),
           showToast,
         })
@@ -1653,24 +2058,17 @@ export function BudgetView({
 function RecurringTemplatesModal({
   templates,
   categories,
-  transactions,
-  targetYear,
-  targetMonth,
+  periodTransactions,
+  periodBounds,
+  onPaycheckCycleCreated,
   onClose,
   showToast,
 }) {
-  const ymPrefix = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
-  const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
-  const monthLabel = `${MONTHS_ES[targetMonth - 1]} ${targetYear}`;
-
-  const monthTxs = useMemo(
-    () => transactions.filter((t) => t.date && t.date.startsWith(ymPrefix)),
-    [transactions, ymPrefix]
-  );
+  const periodLabel = periodBounds.label;
 
   const isAlreadyApplied = (tpl) => {
     const norm = (tpl.concept || '').trim().toLowerCase();
-    return monthTxs.some(
+    return (periodTransactions || []).some(
       (tx) => tx.kind === tpl.kind && (tx.concept || '').trim().toLowerCase() === norm
     );
   };
@@ -1693,39 +2091,40 @@ function RecurringTemplatesModal({
 
   const pendingTemplates = templates.filter((t) => !isAlreadyApplied(t));
 
+  const buildTxFromTemplate = (tpl) => {
+    const targetDate = resolveTemplateDateInPeriod(tpl.dayOfMonth || 1, periodBounds);
+    const isIncomeTpl = tpl.kind === 'income';
+    return {
+      date: targetDate,
+      kind: tpl.kind || 'expense',
+      amount: round2(Number(tpl.amount) || 0),
+      concept: tpl.concept,
+      incomeType: isIncomeTpl ? tpl.incomeType || 'fixed' : undefined,
+      startsPayCycle: isIncomeTpl ? true : undefined,
+      block: isIncomeTpl ? undefined : tpl.block,
+      categoryId: isIncomeTpl ? undefined : tpl.categoryId,
+      coveredBySavings: false,
+    };
+  };
+
   const handleApplyAllPending = async () => {
     if (pendingTemplates.length === 0) return;
-    const toCreate = pendingTemplates.map((tpl) => {
-      const clampedDay = Math.max(1, Math.min(daysInMonth, Number(tpl.dayOfMonth) || 1));
-      return {
-        date: `${ymPrefix}-${String(clampedDay).padStart(2, '0')}`,
-        kind: tpl.kind || 'expense',
-        amount: round2(Number(tpl.amount) || 0),
-        concept: tpl.concept,
-        incomeType: tpl.kind === 'income' ? tpl.incomeType || 'fixed' : undefined,
-        block: tpl.kind === 'income' ? undefined : tpl.block,
-        categoryId: tpl.kind === 'income' ? undefined : tpl.categoryId,
-        coveredBySavings: false,
-      };
-    });
+    const toCreate = pendingTemplates.map(buildTxFromTemplate);
     await saveTransactionsBulk(toCreate);
-    showToast(`${toCreate.length} movimientos fijos aplicados en ${monthLabel}.`, 'good');
+    if (toCreate.some((t) => t.startsPayCycle) && onPaycheckCycleCreated) {
+      onPaycheckCycleCreated();
+    }
+    showToast(`${toCreate.length} movimientos fijos aplicados en el ciclo.`, 'good');
     onClose();
   };
 
   const handleApplySingle = async (tpl) => {
-    const clampedDay = Math.max(1, Math.min(daysInMonth, Number(tpl.dayOfMonth) || 1));
-    await saveTransaction({
-      date: `${ymPrefix}-${String(clampedDay).padStart(2, '0')}`,
-      kind: tpl.kind || 'expense',
-      amount: round2(Number(tpl.amount) || 0),
-      concept: tpl.concept,
-      incomeType: tpl.kind === 'income' ? tpl.incomeType || 'fixed' : undefined,
-      block: tpl.kind === 'income' ? undefined : tpl.block,
-      categoryId: tpl.kind === 'income' ? undefined : tpl.categoryId,
-      coveredBySavings: false,
-    });
-    showToast(`"${tpl.concept}" registrado.`, 'good');
+    const rec = buildTxFromTemplate(tpl);
+    await saveTransaction(rec);
+    if (rec.startsPayCycle && onPaycheckCycleCreated) {
+      onPaycheckCycleCreated();
+    }
+    showToast(`"${tpl.concept}" registrado (${formatDateES(rec.date)}).`, 'good');
   };
 
   const handleAddTemplate = async (e) => {
@@ -1774,8 +2173,8 @@ function RecurringTemplatesModal({
         h(
           'div',
           null,
-          h('h3', { className: 'card-title' }, `Fijos mensuales · ${monthLabel}`),
-          h('p', { className: 'card-subtitle' }, 'Aplica recibos, suscripciones o nómina sin duplicar.')
+          h('h3', { className: 'card-title' }, `Fijos del ciclo · ${periodLabel}`),
+          h('p', { className: 'card-subtitle' }, 'Aplica suscripciones, recibos o nómina dentro del ciclo activo sin duplicar.')
         ),
         h('button', { type: 'button', className: 'icon-btn', onClick: onClose }, '✕')
       ),
@@ -1786,7 +2185,7 @@ function RecurringTemplatesModal({
           ? h(
               'div',
               { className: 'sync-banner', style: { marginBottom: '14px' } },
-              h('span', null, `${pendingTemplates.length} fijos pendientes en ${monthLabel}.`),
+              h('span', null, `${pendingTemplates.length} fijos pendientes en este ciclo.`),
               h(
                 'button',
                 { type: 'button', className: 'btn btn-primary btn-sm', onClick: handleApplyAllPending },
@@ -1794,7 +2193,7 @@ function RecurringTemplatesModal({
               )
             )
           : templates.length > 0
-          ? h('div', { className: 'alert-box alert-info' }, `Todos tus fijos están aplicados en ${monthLabel}.`)
+          ? h('div', { className: 'alert-box alert-info' }, 'Todos tus fijos están aplicados en este ciclo.')
           : null,
 
         templates.length === 0
@@ -1811,7 +2210,7 @@ function RecurringTemplatesModal({
                   h(
                     'tr',
                     null,
-                    h('th', null, 'Día'),
+                    h('th', null, 'Fecha ciclo'),
                     h('th', null, 'Concepto'),
                     h('th', null, 'Categoría'),
                     h('th', { className: 'text-right' }, 'Importe'),
@@ -1824,15 +2223,16 @@ function RecurringTemplatesModal({
                   templates.map((tpl) => {
                     const applied = isAlreadyApplied(tpl);
                     const cat = categories.find((c) => c.id === tpl.categoryId);
+                    const resolvedISO = resolveTemplateDateInPeriod(tpl.dayOfMonth || 1, periodBounds);
                     return h(
                       'tr',
                       { key: tpl.id },
-                      h('td', { 'data-label': 'Día', className: 'num text-muted' }, `Día ${tpl.dayOfMonth || 1}`),
+                      h('td', { 'data-label': 'Fecha ciclo', className: 'num text-muted' }, formatDateES(resolvedISO)),
                       h('td', { 'data-label': 'Concepto', style: { fontWeight: '600' } }, tpl.concept),
                       h(
                         'td',
                         { 'data-label': 'Categoría', className: 'text-muted' },
-                        tpl.kind === 'income' ? 'Ingreso fijo' : cat ? cat.name : BLOCK_META[tpl.block]?.shortLabel || 'Gasto'
+                        tpl.kind === 'income' ? 'Nómina / Fijo' : cat ? cat.name : BLOCK_META[tpl.block]?.shortLabel || 'Gasto'
                       ),
                       h('td', { 'data-label': 'Importe', className: 'text-right num', style: { fontWeight: '600' } }, formatEUR(tpl.amount)),
                       h(
@@ -2081,7 +2481,8 @@ function ReconcileBalanceModal({ liquidBalances, onClose, showToast }) {
   );
 }
 
-function TargetsAndCategoriesModal({ settings, categories, onClose, showToast }) {
+function TargetsAndCategoriesModal({ settings, categories, onSyncPeriodMode, onClose, showToast }) {
+  const pCfg = settings.periodConfig || DEFAULT_SETTINGS.periodConfig;
   const [needs, setNeeds] = useState(String(settings.targets.needs));
   const [wants, setWants] = useState(String(settings.targets.wants));
   const [savings, setSavings] = useState(String(settings.targets.savings));
@@ -2092,6 +2493,8 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
   const [initialCushion, setInitialCushion] = useState(
     String(settings.initialLiquidSavings || 0).replace('.', ',')
   );
+  const [defaultPeriodMode, setDefaultPeriodMode] = useState(pCfg.defaultMode || 'paycheck');
+  const [cycleLengthDays, setCycleLengthDays] = useState(String(pCfg.cycleLengthDays || 30));
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatBlock, setNewCatBlock] = useState('needs');
@@ -2118,6 +2521,17 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
     await saveSetting('emergencyFundGoal', goalVal > 0 ? goalVal : 2000);
     const initBal = round2(parseFlexibleNumber(initialCushion) || 0);
     await saveSetting('initialLiquidSavings', initBal);
+
+    const parsedCycleDays = Math.max(7, Math.min(90, Math.round(Number(cycleLengthDays) || 30)));
+    await saveSetting('periodConfig', {
+      ...pCfg,
+      defaultMode: defaultPeriodMode,
+      cycleLengthDays: parsedCycleDays,
+    });
+    if (onSyncPeriodMode && defaultPeriodMode !== pCfg.defaultMode) {
+      onSyncPeriodMode(defaultPeriodMode);
+    }
+
     showToast('Ajustes actualizados.', 'good');
     onClose();
   };
@@ -2153,7 +2567,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
       h(
         'div',
         { className: 'modal-header' },
-        h('h3', { className: 'card-title' }, 'Ajustes 50/30/20 y Categorías'),
+        h('h3', { className: 'card-title' }, 'Ajustes 50/30/20, Ciclos y Categorías'),
         h('button', { type: 'button', className: 'icon-btn', onClick: onClose }, '✕')
       ),
       h(
@@ -2171,8 +2585,42 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
         h(
           'div',
           { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', fontSize: '12px', color: 'var(--text-secondary)' } },
-          h('span', null, `Bloque ahorro + inversión: `, h('strong', { className: 'num' }, formatPct(sVal + iVal))),
+          h('span', null, 'Bloque ahorro + inversión: ', h('strong', { className: 'num' }, formatPct(sVal + iVal))),
           h('span', { className: `badge num ${Math.abs(sumPct - 100) < 0.01 ? 'badge-good' : 'badge-danger'}` }, `Suma: ${formatPct(sumPct)}`)
+        ),
+        h(
+          'div',
+          { className: 'form-row', style: { marginBottom: '14px' } },
+          h(
+            'div',
+            { className: 'field' },
+            h('label', null, 'Modo de periodo por defecto al abrir'),
+            h(
+              'select',
+              {
+                className: 'select',
+                value: defaultPeriodMode,
+                onChange: (e) => setDefaultPeriodMode(e.target.value),
+              },
+              h('option', { value: 'paycheck' }, 'Por cobro de nómina (recomendado)'),
+              h('option', { value: 'fixed_day' }, 'Día fijo de cada mes'),
+              h('option', { value: 'custom' }, 'Rango manual de fechas'),
+              h('option', { value: 'month' }, 'Mes natural del calendario')
+            )
+          ),
+          h(
+            'div',
+            { className: 'field' },
+            h('label', null, 'Duración aprox. de ciclo para Ritmo diario (días)'),
+            h('input', {
+              type: 'number',
+              min: '7',
+              max: '90',
+              className: 'input num',
+              value: cycleLengthDays,
+              onChange: (e) => setCycleLengthDays(e.target.value),
+            })
+          )
         ),
         h(
           'div',
@@ -2204,7 +2652,7 @@ function TargetsAndCategoriesModal({ settings, categories, onClose, showToast })
         ),
 
         h('hr', { style: { border: 'none', borderTop: '1px solid var(--border-color)', margin: '16px 0' } }),
-        h('h4', { style: { margin: '0 0 6px', fontSize: '13px', fontWeight: '600' } }, '2. Subcategorías y topes mensuales (€/mes)'),
+        h('h4', { style: { margin: '0 0 6px', fontSize: '13px', fontWeight: '600' } }, '2. Subcategorías y topes por ciclo (€/ciclo)'),
         h(
           'form',
           { onSubmit: handleAddCategory, style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' } },

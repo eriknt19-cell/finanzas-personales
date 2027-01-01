@@ -6,6 +6,7 @@ import {
   validateJSONBackup,
   exportTransactionsCSV,
   exportInvestmentsCSV,
+  exportDailyFundsExcel,
   parseTransactionsCSV,
   parseInvestmentsCSV,
 } from '../importers/backupService.js';
@@ -754,11 +755,28 @@ export function BackupView({ state, autoSave, showToast }) {
       h(
         'div',
         { className: 'card' },
-        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Cartera y Copia Completa (.CSV / .JSON)'),
-        h('p', { className: 'card-subtitle num', style: { marginBottom: '14px' } }, `${invTimeline.length} sesiones de cartera registradas.`),
+        h('h3', { className: 'card-title', style: { marginBottom: '4px' } }, 'Cartera y Copia Completa (.XLSX / .CSV / .JSON)'),
+        h('p', { className: 'card-subtitle num', style: { marginBottom: '14px' } }, `${invTimeline.length} sesiones de precios diarios registradas.`),
         h(
           'div',
           { className: 'toolbar-group' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              disabled: invTimeline.length === 0,
+              onClick: () => {
+                try {
+                  const f = exportDailyFundsExcel(state.funds, invTimeline);
+                  showToast(`Excel de precios diarios descargado (${f}).`, 'good');
+                } catch (err) {
+                  showToast(err.message || 'No se pudo generar el Excel.', 'danger');
+                }
+              },
+            },
+            '⬇ Excel Precios (.xlsx)'
+          ),
           h(
             'button',
             {

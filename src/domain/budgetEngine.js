@@ -1,7 +1,7 @@
-// Module A & C Financial Engine: 50/30/20 (4 Separate Blocks), Global Net Worth & Emergency Goal,
-// Daily Spendable Pace, Subcategory Monthly Limits, Monthly Visual Calendar & Annual Savings Rate
+// Module A & C Financial Engine: 50/30/20 (4 Separate Blocks), Flexible Paycheck / Fixed-Day / Custom Cycles,
+// Global Net Worth & Emergency Goal, 30-Day Cycle Spendable Pace, Subcategory Limits, Visual Calendar & Annual Savings Rate
 
-import { round2, formatMonthYearES, formatShortMonthES, todayISO } from './formatters.js';
+import { round2, formatDateES, formatMonthYearES, formatShortMonthES, todayISO } from './formatters.js';
 
 export const BLOCK_META = {
   needs: {
@@ -38,35 +38,313 @@ export const BLOCK_META = {
   },
 };
 
-export function getPeriodBounds(filter) {
-  const { mode = 'month', year = new Date().getFullYear(), month = new Date().getMonth() + 1, quarter = 1 } = filter || {};
-  if (mode === 'month') {
-    const mm = String(month).padStart(2, '0');
-    const lastDay = new Date(year, month, 0).getDate();
+function isoToUTC(iso) {
+  const [y, m, d] = String(iso || todayISO()).split('-').map(Number);
+  return Date.UTC(y || 2026, (m || 1) - 1, d || 1);
+}
+
+export function shiftISODate(iso, deltaDays) {
+  const ms = isoToUTC(iso) + (Number(deltaDays) || 0) * 86400000;
+  const dt = new Date(ms);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function daysBetweenInclusive(startISO, endISO) {
+  return Math.round((isoToUTC(endISO) - isoToUTC(startISO)) / 86400000) + 1;
+}
+
+export function clampedMonthDayISO(year, month, desiredDay) {
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const d = Math.max(1, Math.min(daysInMonth, Number(desiredDay) || 1));
+  return `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/**
+ * Given any date (e.g. today 2027-01-01) and a fixed start day (e.g. 21),
+ * returns the { year, month } in which the active cycle started (e.g. 2026-12).
+ */
+export function resolveFixedDayCycleForDate(dateISO, fixedStartDay = 21) {
+  const [y, m] = String(dateISO || todayISO()).split('-').map(Number);
+  const year = y || new Date().getFullYear();
+  const month = m || new Date().getMonth() + 1;
+  const candidateStart = clampedMonthDayISO(year, month, fixedStartDay);
+  if (dateISO < candidateStart) {
+    return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
+  }
+  return { year, month };
+}
+
+/**
+ * Builds chronological budget cycles driven by paycheck ("nómina") income transactions.
+ * - If any income has `startsPayCycle === true`, strictly those incomes mark cycle starts.
+ * - Otherwise falls back to fixed incomes (`incomeType !== 'variable'` and `startsPayCycle !== false`).
+ * - Groups same-day paycheck markers so two entries on the same day never create a 0-day cycle.
+ * - The latest cycle remains open (`end: '9999-12-31'`) until the next paycheck is recorded!
+ */
+export function buildPaycheckCycles(transactions = [], cycleLengthDays = 30) {
+  const cycleLen = Math.max(7, Number(cycleLengthDays) || 30);
+  const hasExplicitAnchors = transactions.some(
+    (t) => t && t.kind === 'income' && t.startsPayCycle === true
+  );
+
+  const candidates = transactions.filter((t) => {
+    if (!t || t.kind !== 'income' || !t.date) return false;
+    if (hasExplicitAnchors) return t.startsPayCycle === true;
+    return t.startsPayCycle !== false && t.incomeType !== 'variable';
+  });
+
+  if (candidates.length === 0) return [];
+
+  // Group anchors by unique date ascending
+  const byDate = new Map();
+  for (const tx of candidates) {
+    if (!byDate.has(tx.date)) {
+      byDate.set(tx.date, {
+        date: tx.date,
+        primaryTx: tx,
+        totalAnchorIncome: Number(tx.amount) || 0,
+      });
+    } else {
+      const entry = byDate.get(tx.date);
+      entry.totalAnchorIncome = round2(entry.totalAnchorIncome + (Number(tx.amount) || 0));
+      if ((Number(tx.amount) || 0) > (Number(entry.primaryTx.amount) || 0)) {
+        entry.primaryTx = tx;
+      }
+    }
+  }
+
+  const anchors = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  const cycles = [];
+
+  // If transactions exist prior to the first paycheck, keep them reachable as cycle 0
+  let earliestTxDate = anchors[0].date;
+  for (const tx of transactions) {
+    if (tx && tx.date && tx.date < earliestTxDate) {
+      earliestTxDate = tx.date;
+    }
+  }
+  if (earliestTxDate < anchors[0].date) {
+    const preEnd = shiftISODate(anchors[0].date, -1);
+    const spanDays = Math.max(1, daysBetweenInclusive(earliestTxDate, preEnd));
+    cycles.push({
+      id: `pre_${earliestTxDate}`,
+      isPreCycle: true,
+      isOpen: false,
+      start: earliestTxDate,
+      end: preEnd,
+      estimatedEnd: preEnd,
+      anchorTxId: null,
+      anchorConcept: 'Previo a 1ª nómina',
+      anchorAmount: 0,
+      label: `${formatDateES(earliestTxDate)} – ${formatDateES(preEnd)} (Previo)`,
+      shortLabel: `${formatDateES(earliestTxDate).slice(0, 5)}–${formatDateES(preEnd).slice(0, 5)}`,
+      optionLabel: `Previo (${formatDateES(earliestTxDate)} – ${formatDateES(preEnd)})`,
+      monthsCount: Math.max(1, Math.round(spanDays / 30)),
+    });
+  }
+
+  for (let i = 0; i < anchors.length; i++) {
+    const cur = anchors[i];
+    const isLast = i === anchors.length - 1;
+    const start = cur.date;
+    const end = isLast ? '9999-12-31' : shiftISODate(anchors[i + 1].date, -1);
+    const estimatedEnd = isLast ? shiftISODate(start, cycleLen - 1) : end;
+    const spanDays = Math.max(1, daysBetweenInclusive(start, estimatedEnd));
+    const conceptName = (cur.primaryTx.concept || 'Nómina').trim();
+
+    cycles.push({
+      id: `pay_${cur.primaryTx.id || start}`,
+      isPreCycle: false,
+      isOpen: isLast,
+      start,
+      end,
+      estimatedEnd,
+      anchorTxId: cur.primaryTx.id,
+      anchorConcept: conceptName,
+      anchorAmount: cur.totalAnchorIncome,
+      label: isLast
+        ? `Desde ${formatDateES(start)} · Ciclo actual`
+        : `${formatDateES(start)} – ${formatDateES(end)}`,
+      shortLabel: isLast
+        ? `${formatDateES(start).slice(0, 5)} → Hoy`
+        : `${formatDateES(start).slice(0, 5)}–${formatDateES(end).slice(0, 5)}`,
+      optionLabel: isLast
+        ? `Actual · Desde ${formatDateES(start)} (${conceptName})`
+        : `${formatDateES(start)} – ${formatDateES(end)} (${conceptName})`,
+      monthsCount: Math.max(1, Math.round(spanDays / 30)),
+    });
+  }
+
+  return cycles.map((c, idx) => ({ ...c, cycleIndex: idx }));
+}
+
+/**
+ * Resolves start/end ISO bounds and labels for all supported period modes:
+ * - 'paycheck'  : Driven by paycheck income transactions (stays open across month boundaries until next paycheck!)
+ * - 'fixed_day' : Fixed day of month (e.g. day 21 to day 20 of next month)
+ * - 'custom'    : Manual start/end date range (end optional => open cycle)
+ * - 'month' | 'quarter' | 'year' : Classic calendar periods
+ */
+export function getPeriodBounds(filter, transactions = [], periodConfig = {}) {
+  const now = new Date();
+  const mode = (filter && filter.mode) || periodConfig.defaultMode || 'month';
+  const year = Number(filter?.year) || now.getFullYear();
+  const month = Number(filter?.month) || now.getMonth() + 1;
+  const quarter = Number(filter?.quarter) || Math.floor(now.getMonth() / 3) + 1;
+  const cycleLen = Math.max(7, Number(periodConfig.cycleLengthDays) || 30);
+
+  if (mode === 'paycheck') {
+    const cycles = buildPaycheckCycles(transactions, cycleLen);
+    if (cycles.length > 0) {
+      const requested = filter?.paycheckIndex;
+      const idx =
+        requested !== null && requested !== undefined && Number.isInteger(Number(requested))
+          ? Math.max(0, Math.min(cycles.length - 1, Number(requested)))
+          : cycles.length - 1;
+      const chosen = cycles[idx];
+      return {
+        ...chosen,
+        mode: 'paycheck',
+        cycleIndex: idx,
+        totalCycles: cycles.length,
+        cycles,
+      };
+    }
+    const fallbackStart = periodConfig.customStart || `${todayISO().slice(0, 7)}-01`;
     return {
-      start: `${year}-${mm}-01`,
-      end: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
-      label: formatMonthYearES(`${year}-${mm}`),
+      mode: 'paycheck',
+      isOpen: true,
+      start: fallbackStart,
+      end: '9999-12-31',
+      estimatedEnd: shiftISODate(fallbackStart, cycleLen - 1),
+      label: `Desde ${formatDateES(fallbackStart)} · Pendiente 1ª nómina`,
+      shortLabel: `Desde ${formatDateES(fallbackStart).slice(0, 5)}`,
+      monthsCount: 1,
+      cycleIndex: 0,
+      totalCycles: 0,
+      cycles: [],
+    };
+  }
+
+  if (mode === 'fixed_day') {
+    const startDay = Math.max(
+      1,
+      Math.min(31, Number(filter?.fixedStartDay ?? periodConfig.fixedStartDay) || 21)
+    );
+    const start = clampedMonthDayISO(year, month, startDay);
+    const nextY = month === 12 ? year + 1 : year;
+    const nextM = month === 12 ? 1 : month + 1;
+    const nextStart = clampedMonthDayISO(nextY, nextM, startDay);
+    const end = shiftISODate(nextStart, -1);
+    return {
+      mode: 'fixed_day',
+      isOpen: false,
+      fixedStartDay: startDay,
+      year,
+      month,
+      start,
+      end,
+      estimatedEnd: shiftISODate(start, cycleLen - 1),
+      label: `${formatDateES(start)} – ${formatDateES(end)}`,
+      shortLabel: `${formatDateES(start).slice(0, 5)}–${formatDateES(end).slice(0, 5)}`,
       monthsCount: 1,
     };
   }
+
+  if (mode === 'custom') {
+    const start = filter?.customStart || periodConfig.customStart || todayISO();
+    const rawEnd =
+      filter?.customEnd !== undefined
+        ? filter.customEnd
+        : periodConfig.customEnd || '';
+    if (!rawEnd) {
+      return {
+        mode: 'custom',
+        isOpen: true,
+        start,
+        end: '9999-12-31',
+        customEnd: '',
+        estimatedEnd: shiftISODate(start, cycleLen - 1),
+        label: `Desde ${formatDateES(start)} · Ciclo abierto`,
+        shortLabel: `${formatDateES(start).slice(0, 5)} → Hoy`,
+        monthsCount: 1,
+      };
+    }
+    const safeEnd = rawEnd >= start ? rawEnd : start;
+    const spanDays = Math.max(1, daysBetweenInclusive(start, safeEnd));
+    return {
+      mode: 'custom',
+      isOpen: false,
+      start,
+      end: safeEnd,
+      customEnd: safeEnd,
+      estimatedEnd: safeEnd,
+      label: `${formatDateES(start)} – ${formatDateES(safeEnd)}`,
+      shortLabel: `${formatDateES(start).slice(0, 5)}–${formatDateES(safeEnd).slice(0, 5)}`,
+      monthsCount: Math.max(1, Math.round(spanDays / 30)),
+    };
+  }
+
+  if (mode === 'month') {
+    const mm = String(month).padStart(2, '0');
+    const lastDay = new Date(year, month, 0).getDate();
+    const end = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
+    return {
+      mode: 'month',
+      isOpen: false,
+      start: `${year}-${mm}-01`,
+      end,
+      estimatedEnd: end,
+      label: formatMonthYearES(`${year}-${mm}`),
+      shortLabel: formatShortMonthES(`${year}-${mm}`),
+      monthsCount: 1,
+    };
+  }
+
   if (mode === 'quarter') {
     const startMonth = (quarter - 1) * 3 + 1;
     const endMonth = startMonth + 2;
     const lastDay = new Date(year, endMonth, 0).getDate();
+    const end = `${year}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
     return {
+      mode: 'quarter',
+      isOpen: false,
       start: `${year}-${String(startMonth).padStart(2, '0')}-01`,
-      end: `${year}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+      end,
+      estimatedEnd: end,
       label: `${quarter}º Trimestre ${year}`,
+      shortLabel: `${quarter}T ${year}`,
       monthsCount: 3,
     };
   }
+
   return {
+    mode: 'year',
+    isOpen: false,
     start: `${year}-01-01`,
     end: `${year}-12-31`,
+    estimatedEnd: `${year}-12-31`,
     label: `Año ${year}`,
+    shortLabel: String(year),
     monthsCount: 12,
   };
+}
+
+/**
+ * Computes the target occurrence date of a recurring monthly template (dayOfMonth 1..31)
+ * inside an arbitrary cycle starting on `periodBounds.start`.
+ * Example: if cycle starts 21/12/2026, day 25 -> 25/12/2026, while day 11 -> 11/01/2027!
+ */
+export function resolveTemplateDateInPeriod(dayOfMonth, periodBounds) {
+  const startISO = (periodBounds && periodBounds.start) || todayISO();
+  const [y, m, startDay] = startISO.split('-').map(Number);
+  const desired = Math.max(1, Math.min(31, Number(dayOfMonth) || 1));
+  if (desired >= (startDay || 1)) {
+    return clampedMonthDayISO(y, m, desired);
+  }
+  const nextY = m === 12 ? y + 1 : y;
+  const nextM = m === 12 ? 1 : m + 1;
+  return clampedMonthDayISO(nextY, nextM, desired);
 }
 
 export function filterTransactionsByRange(transactions, startISO, endISO) {
@@ -74,8 +352,7 @@ export function filterTransactionsByRange(transactions, startISO, endISO) {
 }
 
 /**
- * Computes total cumulative Liquid Savings Cushion up to a reference date (or all time):
- * Initial balance + Allocations to 'savings' - Withdrawals from 'savings' - Expenses marked coveredBySavings
+ * Computes total cumulative Liquid Savings Cushion up to a reference date (or all time)
  */
 export function computeLiquidSavingsBalance(transactions, initialBalance = 0, upToDate = '9999-12-31') {
   let balance = Number(initialBalance) || 0;
@@ -142,10 +419,16 @@ export function computeLiquidBalances(transactions, settings = {}, upToDate = '9
 }
 
 /**
- * BBVA "Posición Global": Net Worth (Liquidez + Fondos), Emergency Fund Goal & Months Covered,
- * and Daily Spendable Pace (€/día remaining until end of current month).
+ * Global Position: Net Worth (Liquidez + Fondos), Emergency Fund Goal & Months Covered,
+ * and Daily Spendable Pace (€/día) calculated over ~30-day cycles from period start!
  */
-export function computeGlobalPosition(transactions, categories, settings = {}, portfolioLatestTotal = 0) {
+export function computeGlobalPosition(
+  transactions,
+  categories,
+  settings = {},
+  portfolioLatestTotal = 0,
+  activePeriodBounds = null
+) {
   const liquid = computeLiquidBalances(transactions, settings);
   const portfolioValue = round2(Number(portfolioLatestTotal) || 0);
   const netWorth = round2(liquid.totalAvailable + portfolioValue);
@@ -158,7 +441,7 @@ export function computeGlobalPosition(transactions, categories, settings = {}, p
       : 0;
   const emergencyRemainingGoal = round2(Math.max(0, emergencyGoal - liquid.emergencyFund));
 
-  // Average monthly basic Needs spending across active months
+  // Average basic Needs spending per cycle/month
   const catMap = new Map((categories || []).map((c) => [c.id, c]));
   const needsByMonth = new Map();
   for (const tx of transactions) {
@@ -179,11 +462,55 @@ export function computeGlobalPosition(transactions, categories, settings = {}, p
   const emergencyMonthsCovered =
     avgMonthlyNeeds > 0 ? round2(Math.max(0, liquid.emergencyFund) / avgMonthlyNeeds) : null;
 
-  // Daily spendable pace (€/día) from today until end of month
-  const now = new Date();
-  const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const daysRemainingInMonth = Math.max(1, lastDayOfMonth - now.getDate() + 1);
-  const dailyPaceEUR = round2(Math.max(0, liquid.spendableBalance) / daysRemainingInMonth);
+  // Daily spendable pace (€/día) using ~30-day cycle from active period start
+  const today = todayISO();
+  const pCfg = settings.periodConfig || {};
+  const cycleLen = Math.max(7, Number(pCfg.cycleLengthDays) || 30);
+
+  let liveBounds = activePeriodBounds;
+  if (
+    !liveBounds ||
+    today < liveBounds.start ||
+    today > liveBounds.end ||
+    liveBounds.mode === 'quarter' ||
+    liveBounds.mode === 'year'
+  ) {
+    const defMode = pCfg.defaultMode || 'paycheck';
+    if (defMode === 'fixed_day') {
+      const ym = resolveFixedDayCycleForDate(today, pCfg.fixedStartDay || 21);
+      liveBounds = getPeriodBounds(
+        { mode: 'fixed_day', ...ym, fixedStartDay: pCfg.fixedStartDay || 21 },
+        transactions,
+        pCfg
+      );
+    } else {
+      liveBounds = getPeriodBounds({ mode: defMode }, transactions, pCfg);
+    }
+  }
+
+  // Always calculate ~30-day cycle from period start (or explicit custom closed end if set)
+  const paceEndISO =
+    liveBounds.mode === 'custom' && !liveBounds.isOpen
+      ? liveBounds.end
+      : shiftISODate(liveBounds.start, cycleLen - 1);
+
+  let daysRemainingInCycle = 1;
+  let paceSubtitle = '';
+
+  if (today <= paceEndISO) {
+    const countFrom = today > liveBounds.start ? today : liveBounds.start;
+    daysRemainingInCycle = Math.max(1, daysBetweenInclusive(countFrom, paceEndISO));
+    paceSubtitle =
+      liveBounds.mode === 'custom' && !liveBounds.isOpen
+        ? `${daysRemainingInCycle} ${daysRemainingInCycle === 1 ? 'día rest.' : 'días rest.'} hasta ${formatDateES(paceEndISO).slice(0, 5)}`
+        : `${daysRemainingInCycle} ${daysRemainingInCycle === 1 ? 'día rest.' : 'días rest.'} (ciclo ${cycleLen}d)`;
+  } else {
+    daysRemainingInCycle = 1;
+    const extraDays = Math.max(1, daysBetweenInclusive(paceEndISO, today) - 1);
+    paceSubtitle = `Ciclo +${cycleLen}d (+${extraDays}d sin cobro)`;
+  }
+
+  const dailyPaceEUR = round2(Math.max(0, liquid.spendableBalance) / daysRemainingInCycle);
 
   return {
     liquid,
@@ -194,7 +521,9 @@ export function computeGlobalPosition(transactions, categories, settings = {}, p
     emergencyRemainingGoal,
     avgMonthlyNeeds,
     emergencyMonthsCovered,
-    daysRemainingInMonth,
+    daysRemainingInMonth: daysRemainingInCycle,
+    daysRemainingInCycle,
+    paceSubtitle,
     dailyPaceEUR,
   };
 }
@@ -222,6 +551,7 @@ export function buildConceptMemory(transactions) {
         block: tx.block,
         categoryId: tx.categoryId,
         incomeType: tx.incomeType,
+        startsPayCycle: tx.startsPayCycle,
         lastAmount: tx.amount,
       });
       if (conceptsList.length < 80) {
@@ -234,14 +564,16 @@ export function buildConceptMemory(transactions) {
 }
 
 /**
- * Computes strict 50/30/20 metrics for a given period, including subcategory monthly limit alerts.
+ * Computes strict 50/30/20 metrics for a given period, including subcategory limit alerts.
  */
 export function compute503020Summary(transactions, categories, targets, periodBounds) {
   const periodTxs = filterTransactionsByRange(transactions, periodBounds.start, periodBounds.end);
   const catMap = new Map(categories.map((c) => [c.id, c]));
+  const effectiveEnd =
+    periodBounds.end >= '9999-01-01' ? periodBounds.estimatedEnd || todayISO() : periodBounds.end;
   const periodMonths =
     periodBounds.monthsCount ||
-    Math.max(1, enumerateMonths(periodBounds.start.slice(0, 7), periodBounds.end.slice(0, 7)).length);
+    Math.max(1, enumerateMonths(periodBounds.start.slice(0, 7), effectiveEnd.slice(0, 7)).length);
 
   let fixedIncome = 0;
   let variableIncome = 0;
@@ -438,93 +770,28 @@ export function compute503020Summary(transactions, categories, targets, periodBo
 }
 
 /**
- * Module C Analytics: Period-over-Period Consumption Expense Rises & Falls,
- * Stacked Needs vs Wants, Subcategory Breakdown, and Visual Peak/Spike Detection.
- * Strictly excludes transfers to Liquid Savings & Investments!
+ * Shared helper to enrich consumption series buckets with deltas, peaks, and subcategory rankings
  */
-export function computeExpenseTrends(transactions, categories, options = {}) {
-  const {
-    startMonth,
-    endMonth,
-    includeSavingsCovered = false,
-  } = options;
-
+function finalizeExpenseTrendBuckets(rawBuckets, categories) {
   const catMap = new Map(categories.map((c) => [c.id, c]));
 
-  const txMonths = [];
-  for (const tx of transactions) {
-    if (tx.kind === 'expense' || tx.kind === 'reimbursement' || tx.kind === 'income') {
-      txMonths.push(tx.date.slice(0, 7));
-    }
-  }
-  txMonths.sort();
-
-  const nowYM = new Date().toISOString().slice(0, 7);
-  const minYM = startMonth || (txMonths.length > 0 ? txMonths[0] : addMonths(nowYM, -5));
-  const maxYM = endMonth || (txMonths.length > 0 ? txMonths[txMonths.length - 1] : nowYM);
-
-  const monthKeys = enumerateMonths(minYM <= maxYM ? minYM : maxYM, maxYM);
-
-  const buckets = new Map();
-  for (const ym of monthKeys) {
-    buckets.set(ym, {
-      ym,
-      label: formatShortMonthES(ym),
-      fullLabel: formatMonthYearES(ym),
-      needs: 0,
-      wants: 0,
-      total: 0,
-      income: 0,
-      byCat: new Map(),
-    });
-  }
-
-  for (const tx of transactions) {
-    const ym = tx.date.slice(0, 7);
-    const b = buckets.get(ym);
-    if (!b) continue;
-    const amt = Number(tx.amount) || 0;
-
-    if (tx.kind === 'income') {
-      b.income += amt;
-      continue;
-    }
-
-    if (tx.kind !== 'expense' && tx.kind !== 'reimbursement') continue;
-    if (tx.kind === 'expense' && tx.coveredBySavings && !includeSavingsCovered) continue;
-
-    const cat = catMap.get(tx.categoryId);
-    const block = tx.block || (cat ? cat.block : 'needs');
-    if (block !== 'needs' && block !== 'wants') continue;
-
-    const sign = tx.kind === 'reimbursement' ? -1 : 1;
-    const signedAmt = sign * amt;
-
-    if (block === 'needs') b.needs += signedAmt;
-    else b.wants += signedAmt;
-
-    const catId = cat ? cat.id : `uncat_${block}`;
-    b.byCat.set(catId, (b.byCat.get(catId) || 0) + signedAmt);
-  }
-
-  const series = monthKeys.map((ym) => {
-    const b = buckets.get(ym);
-    b.needs = Math.max(0, round2(b.needs));
-    b.wants = Math.max(0, round2(b.wants));
-    b.total = round2(b.needs + b.wants);
-    b.income = round2(b.income);
+  const series = rawBuckets.map((b) => {
+    const needs = Math.max(0, round2(b.needs));
+    const wants = Math.max(0, round2(b.wants));
+    const total = round2(needs + wants);
+    const income = round2(b.income);
     const cleanByCat = {};
     for (const [cid, val] of b.byCat.entries()) {
       cleanByCat[cid] = Math.max(0, round2(val));
     }
     return {
-      ym: b.ym,
+      ym: b.key,
       label: b.label,
       fullLabel: b.fullLabel,
-      needs: b.needs,
-      wants: b.wants,
-      total: b.total,
-      income: b.income,
+      needs,
+      wants,
+      total,
+      income,
       byCat: cleanByCat,
     };
   });
@@ -612,6 +879,154 @@ export function computeExpenseTrends(transactions, categories, options = {}) {
     subcategoryTrends,
     peakMonths,
   };
+}
+
+/**
+ * Module C Analytics (Calendar Months): Period-over-Period Consumption Expense Rises & Falls
+ */
+export function computeExpenseTrends(transactions, categories, options = {}) {
+  const { startMonth, endMonth, includeSavingsCovered = false } = options;
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+
+  const txMonths = [];
+  for (const tx of transactions) {
+    if (tx.kind === 'expense' || tx.kind === 'reimbursement' || tx.kind === 'income') {
+      txMonths.push(tx.date.slice(0, 7));
+    }
+  }
+  txMonths.sort();
+
+  const nowYM = todayISO().slice(0, 7);
+  const minYM = startMonth || (txMonths.length > 0 ? txMonths[0] : addMonths(nowYM, -5));
+  const maxYM = endMonth || (txMonths.length > 0 ? txMonths[txMonths.length - 1] : nowYM);
+  const monthKeys = enumerateMonths(minYM <= maxYM ? minYM : maxYM, maxYM);
+
+  const buckets = new Map();
+  for (const ym of monthKeys) {
+    buckets.set(ym, {
+      key: ym,
+      label: formatShortMonthES(ym),
+      fullLabel: formatMonthYearES(ym),
+      needs: 0,
+      wants: 0,
+      income: 0,
+      byCat: new Map(),
+    });
+  }
+
+  for (const tx of transactions) {
+    const ym = tx.date.slice(0, 7);
+    const b = buckets.get(ym);
+    if (!b) continue;
+    const amt = Number(tx.amount) || 0;
+
+    if (tx.kind === 'income') {
+      b.income += amt;
+      continue;
+    }
+    if (tx.kind !== 'expense' && tx.kind !== 'reimbursement') continue;
+    if (tx.kind === 'expense' && tx.coveredBySavings && !includeSavingsCovered) continue;
+
+    const cat = catMap.get(tx.categoryId);
+    const block = tx.block || (cat ? cat.block : 'needs');
+    if (block !== 'needs' && block !== 'wants') continue;
+
+    const sign = tx.kind === 'reimbursement' ? -1 : 1;
+    const signedAmt = sign * amt;
+    if (block === 'needs') b.needs += signedAmt;
+    else b.wants += signedAmt;
+
+    const catId = cat ? cat.id : `uncat_${block}`;
+    b.byCat.set(catId, (b.byCat.get(catId) || 0) + signedAmt);
+  }
+
+  return finalizeExpenseTrendBuckets(
+    monthKeys.map((ym) => buckets.get(ym)),
+    categories
+  );
+}
+
+/**
+ * Module C Analytics (By Paycheck / Fixed-Day Cycles): Consumption rises & falls cycle-by-cycle
+ */
+export function computeCycleExpenseTrends(transactions, categories, periodConfig = {}, options = {}) {
+  const { maxCycles = 12, includeSavingsCovered = false } = options;
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  const defMode = periodConfig.defaultMode || 'paycheck';
+  let cycleDefs = [];
+
+  if (defMode === 'fixed_day') {
+    const startDay = Math.max(1, Math.min(31, Number(periodConfig.fixedStartDay) || 21));
+    const curYM = resolveFixedDayCycleForDate(todayISO(), startDay);
+    const count = Math.max(2, Math.min(24, maxCycles || 6));
+    const curMonthStr = `${curYM.year}-${String(curYM.month).padStart(2, '0')}`;
+    for (let offset = -(count - 1); offset <= 0; offset++) {
+      const ymStr = addMonths(curMonthStr, offset);
+      const [y, m] = ymStr.split('-').map(Number);
+      const b = getPeriodBounds({ mode: 'fixed_day', year: y, month: m, fixedStartDay: startDay }, transactions, periodConfig);
+      cycleDefs.push({
+        key: `fd_${ymStr}`,
+        start: b.start,
+        end: b.end,
+        label: b.shortLabel,
+        fullLabel: b.label,
+      });
+    }
+  } else {
+    const payCycles = buildPaycheckCycles(transactions, periodConfig.cycleLengthDays || 30);
+    const sliced = maxCycles ? payCycles.slice(-maxCycles) : payCycles;
+    cycleDefs = sliced.map((c) => ({
+      key: c.id,
+      start: c.start,
+      end: c.end,
+      label: c.shortLabel,
+      fullLabel: c.label,
+    }));
+  }
+
+  if (cycleDefs.length === 0) {
+    return computeExpenseTrends(transactions, categories, { includeSavingsCovered });
+  }
+
+  const rawBuckets = cycleDefs.map((cd) => ({
+    key: cd.key,
+    start: cd.start,
+    end: cd.end,
+    label: cd.label,
+    fullLabel: cd.fullLabel,
+    needs: 0,
+    wants: 0,
+    income: 0,
+    byCat: new Map(),
+  }));
+
+  for (const tx of transactions) {
+    if (!tx || !tx.date) continue;
+    const b = rawBuckets.find((bk) => tx.date >= bk.start && tx.date <= bk.end);
+    if (!b) continue;
+    const amt = Number(tx.amount) || 0;
+
+    if (tx.kind === 'income') {
+      b.income += amt;
+      continue;
+    }
+    if (tx.kind !== 'expense' && tx.kind !== 'reimbursement') continue;
+    if (tx.kind === 'expense' && tx.coveredBySavings && !includeSavingsCovered) continue;
+
+    const cat = catMap.get(tx.categoryId);
+    const block = tx.block || (cat ? cat.block : 'needs');
+    if (block !== 'needs' && block !== 'wants') continue;
+
+    const sign = tx.kind === 'reimbursement' ? -1 : 1;
+    const signedAmt = sign * amt;
+    if (block === 'needs') b.needs += signedAmt;
+    else b.wants += signedAmt;
+
+    const catId = cat ? cat.id : `uncat_${block}`;
+    b.byCat.set(catId, (b.byCat.get(catId) || 0) + signedAmt);
+  }
+
+  return finalizeExpenseTrendBuckets(rawBuckets, categories);
 }
 
 /**

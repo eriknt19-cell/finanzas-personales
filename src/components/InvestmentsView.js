@@ -31,6 +31,7 @@ import {
   analyzeFondosExcel,
   buildFinalExcelImportPayload,
 } from '../importers/fondosExcelImporter.js';
+import { exportDailyFundsExcel } from '../importers/backupService.js';
 import {
   saveFund,
   saveSnapshotWithItems,
@@ -156,6 +157,19 @@ export function InvestmentsView({
     showToast('Aportación repartida en el actualizador de valores.', 'good');
   };
 
+  const handleExportDailyExcel = () => {
+    try {
+      if (invData.timeline.length === 0) {
+        showToast('Aún no hay precios diarios registrados para exportar.', 'warn');
+        return;
+      }
+      const fname = exportDailyFundsExcel(funds, invData.timeline);
+      showToast(`Excel descargado (${fname}).`, 'good');
+    } catch (err) {
+      showToast(err.message || 'No se pudo generar el Excel.', 'danger');
+    }
+  };
+
   return h(
     'div',
     null,
@@ -235,10 +249,27 @@ export function InvestmentsView({
               activeTool === 'update' ? '▴ Cerrar tabla' : '✎ Valores'
             )
           : null,
+        invData.timeline.length > 0
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-sm',
+                onClick: handleExportDailyExcel,
+                title: 'Descargar libro Excel (.xlsx) con el histórico de precios diarios de tus fondos',
+              },
+              '⬇ Excel precios'
+            )
+          : null,
         h(
           'button',
-          { type: 'button', className: 'btn btn-sm', onClick: () => setShowExcelModal(true) },
-          'Excel'
+          {
+            type: 'button',
+            className: 'btn btn-sm',
+            onClick: () => setShowExcelModal(true),
+            title: 'Importar archivo Excel histórico',
+          },
+          '⬆ Importar Excel'
         )
       )
     ),
@@ -737,6 +768,7 @@ export function InvestmentsView({
                   await deleteSnapshot(snap.id);
                   showToast(`Registro del ${formatDateES(snap.date)} eliminado.`, 'good');
                 },
+                onExportExcel: handleExportDailyExcel,
                 onOpenFullLog: () => setSubTab('history'),
               })
             : null
@@ -755,6 +787,7 @@ export function InvestmentsView({
             await deleteSnapshot(snap.id);
             showToast(`Registro del ${formatDateES(snap.date)} eliminado.`, 'good');
           },
+          onExportExcel: handleExportDailyExcel,
           onOpenFullLog: null,
         })
       : null,
@@ -906,6 +939,7 @@ function DailyGainLossRegisterPanel({
   setExpandedSnapId,
   onEditSnapshot,
   onDeleteSnapshot,
+  onExportExcel,
   onOpenFullLog,
 }) {
   const sessionsWithDelta = useMemo(
@@ -1043,13 +1077,29 @@ function DailyGainLossRegisterPanel({
             'Variación diaria de mercado (L–V ~21:05), separada de tus nuevas aportaciones.'
           )
         ),
-        onOpenFullLog && reversedAll.length > maxRows
-          ? h(
-              'button',
-              { type: 'button', className: 'btn btn-sm', onClick: onOpenFullLog },
-              `Ver los ${reversedAll.length} días →`
-            )
-          : null
+        h(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
+          onExportExcel && reversedAll.length > 0
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  onClick: onExportExcel,
+                  title: 'Descargar Excel (.xlsx) con todos los precios diarios actualizados',
+                },
+                '⬇ Descargar Excel (.xlsx)'
+              )
+            : null,
+          onOpenFullLog && reversedAll.length > maxRows
+            ? h(
+                'button',
+                { type: 'button', className: 'btn btn-sm', onClick: onOpenFullLog },
+                `Ver los ${reversedAll.length} días →`
+              )
+            : null
+        )
       ),
 
       sessionsWithDelta.length > 0

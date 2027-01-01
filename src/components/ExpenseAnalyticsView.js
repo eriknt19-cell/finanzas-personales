@@ -15,6 +15,7 @@ import {
 } from '../domain/formatters.js';
 import {
   computeExpenseTrends,
+  computeCycleExpenseTrends,
   computeMonthlyCalendar,
   computeAnnualSavingsSummary,
   addMonths,
@@ -30,11 +31,17 @@ const MONTHS_ES = [
 const WEEKDAYS_SHORT = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
 
 export function ExpenseAnalyticsView({ state }) {
-  const { transactions, categories } = state;
+  const { transactions, categories, settings } = state;
+  const periodConfig = (settings && settings.periodConfig) || {};
   const now = new Date();
   const nowYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
   const [viewTab, setViewTab] = useState('trends'); // 'trends' | 'calendar' | 'annual'
+  const [trendGrouping, setTrendGrouping] = useState(() =>
+    periodConfig.defaultMode === 'paycheck' || periodConfig.defaultMode === 'fixed_day'
+      ? 'cycles'
+      : 'months'
+  ); // 'cycles' | 'months'
   const [preset, setPreset] = useState('6m'); // '6m' | '12m' | 'ytd' | 'custom'
   const [customStart, setCustomStart] = useState(addMonths(nowYM, -5));
   const [customEnd, setCustomEnd] = useState(nowYM);
@@ -56,14 +63,19 @@ export function ExpenseAnalyticsView({ state }) {
     return { startMonth: customStart, endMonth: customEnd };
   }, [preset, customStart, customEnd, nowYM]);
 
-  const analytics = useMemo(
-    () =>
-      computeExpenseTrends(transactions, categories, {
-        ...rangeBounds,
+  const analytics = useMemo(() => {
+    if (trendGrouping === 'cycles') {
+      const maxCycles = preset === '12m' ? 12 : preset === '6m' ? 6 : 18;
+      return computeCycleExpenseTrends(transactions, categories, periodConfig, {
+        maxCycles,
         includeSavingsCovered,
-      }),
-    [transactions, categories, rangeBounds, includeSavingsCovered]
-  );
+      });
+    }
+    return computeExpenseTrends(transactions, categories, {
+      ...rangeBounds,
+      includeSavingsCovered,
+    });
+  }, [transactions, categories, trendGrouping, preset, periodConfig, rangeBounds, includeSavingsCovered]);
 
   const calendarData = useMemo(
     () => computeMonthlyCalendar(transactions, categories, calYear, calMonth, includeSavingsCovered),
@@ -175,12 +187,40 @@ export function ExpenseAnalyticsView({ state }) {
               h(
                 'div',
                 { className: 'segmented' },
-                h('button', { type: 'button', className: preset === '6m' ? 'active' : '', onClick: () => setPreset('6m') }, '6M'),
-                h('button', { type: 'button', className: preset === '12m' ? 'active' : '', onClick: () => setPreset('12m') }, '12M'),
-                h('button', { type: 'button', className: preset === 'ytd' ? 'active' : '', onClick: () => setPreset('ytd') }, 'Año'),
-                h('button', { type: 'button', className: preset === 'custom' ? 'active' : '', onClick: () => setPreset('custom') }, 'Rango')
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: trendGrouping === 'cycles' ? 'active' : '',
+                    onClick: () => setTrendGrouping('cycles'),
+                    title: 'Agrupar evolución por ciclos de nómina o día fijo',
+                  },
+                  'Por ciclos'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: trendGrouping === 'months' ? 'active' : '',
+                    onClick: () => setTrendGrouping('months'),
+                    title: 'Agrupar evolución por meses naturales',
+                  },
+                  'Por meses'
+                )
               ),
-              preset === 'custom'
+              h(
+                'div',
+                { className: 'segmented' },
+                h('button', { type: 'button', className: preset === '6m' ? 'active' : '', onClick: () => setPreset('6m') }, trendGrouping === 'cycles' ? '6 ciclos' : '6M'),
+                h('button', { type: 'button', className: preset === '12m' ? 'active' : '', onClick: () => setPreset('12m') }, trendGrouping === 'cycles' ? '12 ciclos' : '12M'),
+                trendGrouping === 'months'
+                  ? h('button', { type: 'button', className: preset === 'ytd' ? 'active' : '', onClick: () => setPreset('ytd') }, 'Año')
+                  : null,
+                trendGrouping === 'months'
+                  ? h('button', { type: 'button', className: preset === 'custom' ? 'active' : '', onClick: () => setPreset('custom') }, 'Rango')
+                  : h('button', { type: 'button', className: preset === 'ytd' ? 'active' : '', onClick: () => setPreset('ytd') }, 'Todos')
+              ),
+              trendGrouping === 'months' && preset === 'custom'
                 ? h(
                     'div',
                     { className: 'toolbar-group' },
